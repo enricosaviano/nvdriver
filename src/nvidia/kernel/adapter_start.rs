@@ -455,6 +455,8 @@ const NOTE_PLACEMENT_WPR_SIZED: u32 = 0x4232_0028;
 /// zero, which is the highest base the original can have.
 const NOTE_PLACEMENT_INTERNAL_BASE: u32 = 0x4232_0029;
 const NOTE_PLACEMENT_REFUSAL: u32 = 0x4232_002f;
+/// GP104 hidden BAR2 bytes from the Pascal replayable fault buffer (0x2a78).
+const NOTE_PLACEMENT_GP104_HIDDEN: u32 = 0x4232_002a;
 /// Refusal reasons of the placement (value of `NOTE_PLACEMENT_REFUSAL`).
 const REFUSAL_NOT_3D_CONTROLLER: u32 = 1;
 const REFUSAL_REGISTER_WORD: u32 = 2;
@@ -616,11 +618,20 @@ fn compute_placement(guard: &mut LockedGpuRegisters) -> Result<placement::Placem
     let read = |io: &mut PlacementIo, offset| {
         nv_rs_core::gpu::registers::RegisterIo::read32(io, offset).map_err(|_| -5)
     };
+    let boot42 = read(&mut io, 0xa00)?;
+    let gp104 = (boot42 >> 24) & 0x3f == 0x13 && (boot42 >> 20) & 0xf == 4;
     let ltc_count = read(&mut io, placement::LTC_COUNT)?;
     let framebuffer_range = read(&mut io, placement::FRAMEBUFFER_RANGE)?;
     let ltc_geometry = read(&mut io, placement::LTC_GEOMETRY)?;
-    let hidden =
-        placement::hidden_aperture_bytes(&mut io, placement::HiddenConfig::GV100_FIRST_OPEN);
+    let hidden = if gp104 {
+        let hidden = placement::hidden_aperture_bytes_gp104(&mut io);
+        if let Ok(bytes) = hidden {
+            note(NOTE_PLACEMENT_GP104_HIDDEN, bytes);
+        }
+        hidden
+    } else {
+        placement::hidden_aperture_bytes(&mut io, placement::HiddenConfig::GV100_FIRST_OPEN)
+    };
     let (first, last) = (io.first, io.last);
     // _nv040937rm leaves bit 30 set; this path leaves the registers as found.
     let mut index = 2;
@@ -654,6 +665,11 @@ fn compute_placement(guard: &mut LockedGpuRegisters) -> Result<placement::Placem
             workaround: false,
             attribute_bytes: 0,
             other_heap_bytes: 0,
+            comptag_granularity: if gp104 {
+                placement::ComptagGranularity::GP104
+            } else {
+                placement::ComptagGranularity::GV100
+            },
         })
     });
     let computed = match computed {
@@ -1561,7 +1577,16 @@ fn run_first_open_stages(
     }
     // Level 5+ needs the firmware container. Request it while the register lock
     // is not held (`request_firmware` may sleep).
-    let firmware = if level >= 5 {
+    // GP104 needs its container from level 1: the pre-stage devinit runs the
+    // shared PMU HS boot loader from it ([O] the stock driver POSTs it at first open).
+    let gp104 = lease
+        .boot()
+        .map(|b| nv_rs_core::gpu::chip_arch::BootId::from_pmc_boot(b.boot0, b.boot42))
+        .is_ok_and(|id| id.architecture == 0x130 && id.implementation == 4);
+    let firmware = if gp104 && level >= 1 {
+        let pci = unsafe { lease.lock_register_io() }?.pci_token();
+        Some(unsafe { LoadedPack::request_gp104(pci) })
+    } else if level >= 5 {
         let pci = unsafe { lease.lock_register_io() }?.pci_token();
         Some(unsafe { LoadedPack::request_gv100(pci) })
     } else {

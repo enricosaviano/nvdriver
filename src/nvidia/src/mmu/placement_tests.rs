@@ -67,6 +67,7 @@ fn chain(
         workaround,
         attribute_bytes: attribute,
         other_heap_bytes: other,
+        comptag_granularity: ComptagGranularity::GV100,
     })
 }
 

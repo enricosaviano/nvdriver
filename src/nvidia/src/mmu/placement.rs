@@ -168,6 +168,42 @@ pub fn hidden_aperture_bytes<S: fault_size::Services>(
         & 0xffff_f000)
 }
 
+/// Pascal replayable fault buffer entries, read by the GP10x KernelBus+170
+/// `_nv039315rm` and KernelGmmu+368 `_nv040936rm` (index 1; index 0 is 0).
+pub const PASCAL_FAULT_BUFFER_ENTRIES: u32 = 0x2a78;
+
+/// KernelBus+170 on GP104 (`_nv039315rm`, PF without the GPU+e00/4de7 and
+/// GPU+e01 predicates): only the replayable fault buffer is hidden; GP10x has
+/// no access-counter buffers (`_nv059750rm` returns 0), no fault-method
+/// buffers (`_nv040201rm` returns 0) and no non-replayable buffer.
+pub fn hidden_aperture_bytes_gp104<S: crate::gpu::registers::RegisterIo>(
+    services: &mut S,
+) -> Result<u32, Error> {
+    let entries = services
+        .read32(PASCAL_FAULT_BUFFER_ENTRIES)
+        .map_err(Error::Register)?;
+    Ok(entries.wrapping_mul(0x20).wrapping_add(0xfff) & 0xffff_f000)
+}
+
+/// MemorySystem+13a4/+13a8 as the selected comptag-geometry body leaves them
+/// (`_nv045239rm` on GV100, `_nv045238rm` on GP104); `_nv044460rm` aligns the
+/// comptag store to lcm(+13a4 * LTCs, +13a8).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ComptagGranularity {
+    pub per_ltc: u32,
+    pub alignment: u32,
+}
+impl ComptagGranularity {
+    pub const GV100: Self = Self {
+        per_ltc: 0x1000,
+        alignment: 0x2_0000,
+    };
+    pub const GP104: Self = Self {
+        per_ltc: 0x800,
+        alignment: 0x1_0000,
+    };
+}
+
 /// The BAR2 range words of KernelBus (+45d8, +45e0, +45e8).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Bar2Ranges {
@@ -489,6 +525,16 @@ pub fn comptag_store(
     ltc_count: u32,
     usable: u64,
 ) -> Result<Option<Store>, Error> {
+    comptag_store_with(geometry, ltc_count, usable, ComptagGranularity::GV100)
+}
+
+/// [`comptag_store`] with the chip's MemorySystem+13a4/+13a8 granularity.
+pub fn comptag_store_with(
+    geometry: Geometry,
+    ltc_count: u32,
+    usable: u64,
+    granularity: ComptagGranularity,
+) -> Result<Option<Store>, Error> {
     let ltcs = ltc_count & 0x1f;
     if ltcs == 0 {
         return Err(Error::Asserted(0x3f1));
@@ -511,7 +557,10 @@ pub fn comptag_store(
     if bytes == 0 {
         return Ok(None);
     }
-    let alignment = common_multiple(0x1000 * u64::from(ltcs), 0x2_0000)?;
+    let alignment = common_multiple(
+        u64::from(granularity.per_ltc) * u64::from(ltcs),
+        u64::from(granularity.alignment),
+    )?;
     let size = (u64::from(bytes).div_ceil(alignment) as u32).wrapping_mul(alignment as u32);
     if size == 0 {
         // Descriptor creation rejects a zero size.
@@ -756,6 +805,8 @@ pub struct Inputs {
     /// See [`internal_heap_bytes`].
     pub attribute_bytes: u32,
     pub other_heap_bytes: u64,
+    /// The chip's comptag granularity.
+    pub comptag_granularity: ComptagGranularity,
 }
 
 /// Everything first open places before the BAR2 pattern test ends.
@@ -855,7 +906,7 @@ pub fn first_open(inputs: Inputs) -> Result<Placement, Error> {
     let layout = pre_init_reserved(inputs.workaround, &levels);
     // MemorySystem Init sizes the store on the usable size before the
     // reserved region is taken from it.
-    let comptag = comptag_store(geometry, ltc_count, usable)?;
+    let comptag = comptag_store_with(geometry, ltc_count, usable, inputs.comptag_granularity)?;
     // MemoryManager Init.
     let mut usable_after = usable;
     let base = init_reserved(

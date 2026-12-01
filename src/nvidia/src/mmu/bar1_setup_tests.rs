@@ -483,6 +483,7 @@ fn heap_at_post_load() -> (Plan, placement::InternalHeap<4>) {
         workaround: false,
         attribute_bytes: 0,
         other_heap_bytes: 0,
+        comptag_granularity: crate::mmu::placement::ComptagGranularity::GV100,
     })
     .unwrap();
     let plan = Plan::new(Bar2Inputs {

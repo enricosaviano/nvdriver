@@ -700,6 +700,7 @@ fn traced_v100_heap_places_the_primary_and_the_shadow() {
         workaround: false,
         attribute_bytes: 0,
         other_heap_bytes: 0,
+        comptag_granularity: crate::mmu::placement::ComptagGranularity::GV100,
     })
     .unwrap();
     let after_test = first_open.heap_after_test().unwrap();

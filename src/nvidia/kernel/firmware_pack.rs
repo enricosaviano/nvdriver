@@ -8,6 +8,8 @@ use nv_rs_core::gpu::firmware_pack::{self, Pack};
 
 /// Path below the firmware search directories, NUL terminated.
 const GV100: &[u8] = b"nvidia-rs/580.178.04/gv100.fw\0";
+/// GP104 container (tools/extract_gp104_firmware.py), NUL terminated.
+const GP104: &[u8] = b"nvidia-rs/580.178.04/gp104.fw\0";
 
 extern "C" {
     fn nv_rs_firmware_request(
@@ -39,11 +41,22 @@ impl LoadedPack {
     /// `pci` is the live adapter token of the calling owner and the caller is
     /// in sleepable process context without spinlocks held.
     pub unsafe fn request_gv100(pci: *mut c_void) -> Result<Self, Error> {
+        Self::request(pci, GV100)
+    }
+
+    /// Load and validate the GP104 container for this PCI function.
+    /// # Safety
+    /// Same contract as `request_gv100`.
+    pub unsafe fn request_gp104(pci: *mut c_void) -> Result<Self, Error> {
+        Self::request(pci, GP104)
+    }
+
+    unsafe fn request(pci: *mut c_void, name: &[u8]) -> Result<Self, Error> {
         let mut data = core::ptr::null();
         let mut size = 0;
         let mut handle = core::ptr::null_mut();
         let error =
-            nv_rs_firmware_request(pci, GV100.as_ptr(), &mut data, &mut size, &mut handle);
+            nv_rs_firmware_request(pci, name.as_ptr(), &mut data, &mut size, &mut handle);
         if error != 0 {
             return Err(Error::Request(error));
         }
