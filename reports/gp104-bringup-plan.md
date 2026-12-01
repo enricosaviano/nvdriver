@@ -1,0 +1,147 @@
+# GP104 (P104-100) live bring-up plan
+
+Written 2026-12-01. Target: make `nvidia_rs.ko` drive a real GP104 (P104-100 8 GB, `10de:1b87`) far enough to run CUDA, then add driver-native GDDR5X tuning. This is step 0 of the Pascal mining-card unlock work. Everything runs on the dedicated test host the test host (the test host) inside disposable VFIO VMs. Never run it on geodd03.
+
+Evidence labels follow AGENTS.md:
+- `[O]` is observed original behaviour.
+- `[A]`/`[D]` is static or emulated analysis.
+- `[G]` is a guest VM run of `nvidia_rs.ko`.
+
+## 1. Where we start
+
+### Test host
+- AMD FX-6300, ASRock 970M Pro3 (BIOS P1.60), kernel `7.0.0-44-generic`.
+- IOMMU is on. The P104 is alone in IOMMU group 14 at `0000:01:00.0` and is bound to `vfio-pci` at boot (`/etc/modprobe.d/vfio-p104.conf`).
+- The host is headless (`multi-user.target`).
+
+### Run commands
+```sh
+# Stock baseline
+python3 tools/vm/run_vfio_guest.py --bdf 0000:01:00.0 --driver stock --cmd 'nvidia-smi -q'
+
+# Replacement driver (the host userspace is 580.196.11, so pass the matching version string)
+python3 tools/vm/run_vfio_guest.py --bdf 0000:01:00.0 --driver rust \
+    --modparams driver_version=580.196.11 --cmd 'nvidia-smi -L'
+
+# Original-driver mmiotrace (safe here: only the VM is at risk)
+python3 tools/vm/run_vfio_guest.py --bdf 0000:01:00.0 --driver stock --smp 2 --ram-mb 6144 --timeout 520 \
+    --pre-cmd 'export TRACE_TAG=<tag>; . /repo/target/gp104/trace_start.sh' \
+    --cmd '<workload>; . /repo/target/gp104/trace_stop.sh'
+```
+One VM cycle takes about 30 s. After a `nvidia_rs.ko` run, a fresh VM brings the GPU back up under the stock driver `[O]`, with no host reboot.
+
+### Facts from the stock baseline `[O]` (580.196.11)
+- 8192 MiB VRAM, 83 MiB reserved.
+- PCIe `LnkCap` Gen1 x4, set by the capability itself.
+- Power limit 180 W (max 217 W).
+- Max clocks: SM 1911 MHz, memory 5005 MHz.
+- VBIOS `86.04.7A.00.19`, part number `1B87-100-A1`.
+- BAR0 16 MiB, BAR1 256 MiB, BAR3 32 MiB.
+
+### `nvidia_rs.ko` today `[G]`
+| Note | Value | Meaning |
+|---|---|---|
+| `4c470001` | `0x1f` | GP104 profile found |
+| `4c470003` | `0x87000` | SEC2 picked as the ACR falcon, but nothing is loaded |
+| `4c470004` | `0xbadf1201` | FECS not running |
+| stage 3 | — | Runtime activated on a GPU that was never initialised |
+
+After that, `RM_ESC 0xd1` returns `-95` and nvidia-smi reports "No devices found". This matches the code reading of `boot_maxwell_pascal_pre_gsp` (`src/nvidia/kernel/adapter_start.rs`).
+
+## 2. What the original driver does on GP104 `[O]`
+
+Source: `target/gp104/mmiotrace-stock-init.txt`. It is a full mmiotrace of `insmod nvidia.ko` plus `nvidia-smi`. It contains 830,532 writes, 135,934 reads and no lost events. Most of the writes are BAR1/BAR3 and PRAMIN data uploads.
+
+BAR0 order of first writes:
+`PMC → PBUS → PMU → PFB/MMU (0x100cd4) → PRAMIN window → GR (FECS/GPCCS mailboxes at 6.92 s) → SEC2 (9.90 s)`
+
+| Falcon | Load and start `[O]` | Reading |
+|---|---|---|
+| SEC2 (`0x87000`) | Reset (`0x873c0`). 42 DMEM words (`0x871c0/4`) of bootloader descriptor, 128 IMEM words (512 B) of HS bootloader (`0x87180/4`). `CPUCTL` start at 9.926 s, again at 11.172 s. | ACR HS runs on SEC2 and DMAs the rest from FB. Then it starts the LS SEC2 RTOS. |
+| PMU (`0x10a000`) | 512 IMEM + 96 DMEM words. Halted twice (`0x12`), started at 9.978 s (`0x52`/`0x2`). | LS PMU, bootstrapped through ACR |
+| FECS / GPCCS | Only `CPUCTL_ALIAS` (`0x130`) start at 11.291/11.294 s | LS images placed by ACR; RM only kicks them |
+| Devinit | No large PMU/SEC2 devinit upload | The card is already POSTed by the host firmware; RM does not run devinit here |
+
+Caveat: the trace comes from 580.196.11, not the parity reference 580.178.04. The register sequence should be identical across the 580 branch, but every derived constant still has to be checked against 580.178.04 (see §5).
+
+## 3. Gap list: stub path compared with what GP104 needs
+
+| # | Area | Today (`[A]` code reading) | Required | Reusable from GV100 |
+|---|---|---|---|---|
+| G1 | Arch dispatch | Pascal never enters `run_first_open_stages`; it uses a 4-step stub | Route GP104 through the staged `pre_init → init → load` pipeline (`src/nvidia/src/gpu/stage.rs`) with a GP10x HAL table | Stage framework, `StageOwner`, bring-up levels |
+| G2 | FB size | `VideoRegion { last: 0x3_dfff_ffff }` hardcoded (`kernel/rmapi_node.rs`); `vram_cursor 0x3_fd00_0000` (`kernel/rmapi_engine.rs`) | Read `LOCAL_MEMORY_RANGE` (`0x100ce0`) and the FBP/LTC fuses; carve RM-reserved regions like the stock driver (83 MiB) | `kernel/vram.rs` placement logic |
+| G3 | MMU / BAR1 / BAR2 | Pascal V2 PTE encodings exist (`legacy_hal`, `uvm/mmu_v2.rs`); live BAR setup is GV100-only | GP10x BAR1/BAR2 instance blocks, PDB, TLB invalidate (`0x100cb8/cbc`) | `bar1_bringup.rs`, `bar2_tables.rs`, `mmu_init.rs` (Volta MMU V2 is close to Pascal) |
+| G4 | Firmware pack | Only `nvidia-rs/580.178.04/gv100.fw` | `gp104.fw`: ACR HS (load/unload) + BL, LS SEC2, LS PMU, FECS/GPCCS inst/data/sig, GR netlist. Extract from the 580.178.04 blob (`acr_bundle_offset 0x01143150` is known), using the `analysis/acr-580` / `firmware-candidates` method | `firmware_pack.rs`, `firmware_unpack.rs`, `tools/analyze_acr_bootstrap.py` |
+| G5 | ACR on SEC2 | `acr_bootstrap_plan` returns a plan; nothing executes | WPR region in FB, LSF headers/LSB, HS BL DMEM descriptor (42 words `[O]`), IMEM load, start, poll mailbox, then LS PMU/FECS/GPCCS bootstrap | `acr_*`, `lsf_*`, `wpr_*`, `falcon_boot.rs`, `falcon_ls_start.rs` (GV100 ACR is SEC2-hosted too) |
+| G6 | GR | FECS size read is done before FECS runs (`0xbadf1201`) | GP104 netlist (sw_ctx / sw_nonctx / bundle / method init), floorsweeping from fuses (GPC/TPC masks), golden context, ZBC; no Volta VEID/subcontexts | `gr_init`, `gr_load*`, `gr_golden`, `gr_zbc`, `gr_fecs_start` |
+| G7 | FIFO | 8-byte runlist marker exists (`is_legacy_8b_runlist`); RAMFC/USERD/PBDMA for Pascal not validated | GP10x runlist entry/TSG format, PBDMA count from PTOP, RAMFC layout (`0xc06f` GPFIFO class), doorbell (no usermode `0xc361` on Pascal) | `fifo_*`, `channels.rs` |
+| G8 | Interrupts | GV100 stall/nonstall trees | Pascal `PMC_INTR` tree, replayable fault buffer `0xb069` (already modelled) | `gv100_irq_service.rs` structure |
+| G9 | UVM | `UvmGpuDescriptor::tesla_v100` for every GPU | Per-arch descriptor: sm_61, Pascal fault buffer, no ATS, page-size set | `uvm_interface_ffi.rs` |
+| G10 | RM controls / identity | Product name and IDs OK; `RM_ESC 0xd1` gives `-95` | Return real GP104 info (SM count 15, FB 8 GB, PCIe gen) so NVML/CUDA accept the GPU | `rmapi/gpu.rs` |
+| G11 | Clocks / perf | GV100-only (`gv100_p0_boost`, `hbm_clock`) | Phase 2 (§6) | Thermal-guard pattern |
+
+## 4. Bring-up levels and pass criteria
+
+Each level ends with a VM run plus an mmiotrace of `nvidia_rs.ko`. That trace is diffed block by block against the stock trace with `tools/analyze_mmiotrace.py`. Do not start the next level until the current one matches.
+
+| Level | Content | Pass criterion |
+|---|---|---|
+| L1 | G1 dispatch + identity + PMC engine enable + PTOP engine table | Note trail reaches stage pre_init OK; PMC enable mask equals the stock first write (`0x200 = 0x40002020` `[O]`) |
+| L2 | G2 + G3: FB size, PRAMIN, BAR1/BAR2 | VRAM 8192 MiB reported; BAR2 page-table walk readback OK; no PRI errors (`0xbadf…`) |
+| L3 | G4 firmware pack + G5 ACR on SEC2 | SEC2 mailbox returns ACR success; WPR registers set; PMU, FECS and GPCCS report LS boot |
+| L4 | G6 GR | FECS `DISCOVER_IMAGE_SIZE` returns a sane size; golden context saved; ZBC OK |
+| L5 | G7 + G8 FIFO and interrupts | Copy-engine (`0xc1b5`) memset/memcpy through a channel; nonstall interrupt delivered |
+| L6 | G9 + G10 | `nvidia-smi` lists the P104 with 8 GB; CUDA driver API PTX-JIT vector add (sm_61) gives correct results |
+| L7 | Parity | CUDA parity subset + llama.cpp (CUDA 12.x, sm_61) digest matches the stock VM run |
+
+## 5. REA tooling (resolved 2026-12-01)
+
+- **Ghidra project.** The REA MCP server is not available in this workspace, so a local Ghidra 12.2 headless project stands in for it. It runs on a separate analysis host (`~/rea/proj/nv580`) over the public 580.178.04 `nv-kernel.o_binary`, sha256 `5269a23f…6f4b`, the same hash the repo records. Full auto-analysis takes 22 min.
+- **Query tool.** `rea.sh <queries> [out]` (local Ghidra helper, not in the repository) runs `Rea.java` read-only on that project, about 12 s per batch. Commands: `decomp`, `asm`, `callees`, `callers`, `xrefs`, `find`, `strings`, `bytes`, `dwords`, `scalar`, `nvoc`, `nvocdump`, `nvocdiff`.
+- **NVOC emulation.** `nvoc*` emulates NVOC funcTable/halspec init functions with Ghidra's emulator. Arguments are (obj, GpuHalspecOwner{+0x10 chip idx}, RmHalspecOwner{+0x10 RM variant}); RM variant index 2 is PF monolithic, as used for GV100. Chip indices: GP104 `0x1f`, GV100 `0x23`. These match `CHIPS` in `hardware/generated.rs`.
+- **Emulator validated against existing repo REA:** `_nv006045rm` chip `0x23` gives `+0x198 = _nv057325rm`, the value cited in `src/nvidia/src/gpu/rom.rs`.
+- **Cross-check sources:**
+  - the 580.196.11 blob on the test host (`/usr/src/nvidia-580.196.11/nvidia/nv-kernel.o_binary`);
+  - linux-firmware GP104 images (`/lib/firmware/nvidia/gp104/`, nouveau packaging, cross-check only).
+
+## 5a. GV100 → GP104 HAL delta `[D]` (emulated NVOC tables)
+
+Artifacts in `analysis/gp104-580/`:
+
+| File | Content |
+|---|---|
+| `nvocdump-gv100.txt.gz`, `nvocdump-gp104.txt.gz` | Full slot tables of all 184 NVOC init functions |
+| `nvocdiff-gv100-gp104.txt` | 1279 slot differences |
+| `hal-delta-repo-functions.json` | Every repo-referenced GV100 RM function that GP104 replaces, with its slot and the repo files that implement it |
+
+Results:
+- 619 RM functions that the GV100 path implements are HAL-slotted.
+- **478 (77%) are the same on GP104**; their code can be reused as is.
+- **141 differ**. That is the porting worklist, grouped by owning object (init function):
+
+| Init | Changed slots used by repo | Repo areas |
+|---|---|---|
+| `_nv005883rm` | 32 | GR: `gr_load_sequence`, `gr_golden`, `gr_bringup`, `gr_fecs_start`, `gr_init` |
+| `_nv005899rm` / `_nv005898rm` / `_nv005900rm` / `_nv005866rm` | 25 | NVLink (absent on GP104; skip with a capability gate) |
+| `_nv005971rm` / `_nv005970rm` | 13 | FIFO: `channel`, `preempt`, `engine_discovery`, `gv100_channel` |
+| `_nv005945rm` / `_nv005947rm` / `_nv006035rm` / `_nv006032rm` / `_nv006025rm` | 18 | ACR/PMU/falcon: `acr_load`, `acr_unload`, `acr_inputs`, `pmu_ls_start` |
+| `_nv005914rm` / `_nv005912rm` / `_nv005902rm` / `_nv006017rm` / `_nv005954rm` | 16 | MMU/placement/CE: `placement`, `replayable_faults`, `kernel_ce` |
+| `_nv005953rm` | 4 | Bus: `bus_stage` |
+| `_nv005896rm` / `_nv006001rm` | 5 | MC reset/interrupt routing |
+| `_nv006018rm` | 3 | VBIOS/ROM firmware |
+| others | 25 | NVDEC HS, stall routing, thermal, misc |
+
+Example `[D]+[O]`: FB size comes from the same `_nv041679rm` on both chips (`_nv005925rm +0x108`). It decodes `0x100ce0` as `mag[9:4] << (scale[3:0] + 20)`, minus 1/16 when bit 30 (ECC) is set. The stock trace reads `0x100ce0 = 0x208` on the P104, which gives 8 GiB. So G2 is a removal of the hardcode, not new logic.
+
+## 6. Phase 2: unlock work (after L6)
+
+1. **GDDR5X timings.** Driver-owned FBPA broadcast writes to `0x9A0290..0x9A02A4` (CONFIG0–5, layout from `gp100-fbpa.txt`), applied only to fuse-active FBPs (`0x21C14`/`0x21D70`). They are re-applied right after every memory-clock or pstate change, which userspace tools cannot do race-free. Measure llama.cpp `tg128` against stock.
+2. **Memory clock and GPC clock / power override.** VBIOS perf/power tables are overridden in RAM, with a thermal guard modelled on `gv100_p0_boost`. PL headroom: 180 W stock, 217 W VBIOS max, 225 W board (8-pin + slot).
+3. **3D via PRIME offload.** There is no mining device-ID graphics block in this driver; it needs GR class `0xc197` working (L4).
+4. **PCIe.** `LnkCap` is Gen1 x4 `[O]`. A Gen3 retrain is only worth trying if a strap override in XVE can raise the advertised speed. Low priority.
+
+## 7. Next actions
+
+1. Done: REA tooling (§5) and HAL delta (§5a).
+2. Done 2026-12-01: `target/gp104/mmiotrace-stock-cuda.txt` (stock: `cuda_vadd_ptx`, sm_61, 15 SMs, 8109 MiB, 1M-element vadd PASS) is the `[O]` reference for L5–L6. Source: `target/gp104/cuda_vadd_ptx.c`.
+3. L1–L2 implementation: REA the GP104-side functions of the `_nv005914rm`/`_nv005912rm`/`_nv005902rm`/`_nv006017rm`/`_nv005954rm` (MMU/placement) and `_nv005953rm` (bus) deltas, then wire GP104 into the staged pipeline.

@@ -1,0 +1,1344 @@
+[
+ {
+  "gv100": "_nv016733rm",
+  "gp104": [
+   "_nv005947rm +0x108 -> _nv016734rm"
+  ],
+  "repo_files": [
+   "src/gpu/engine_bodies_more_tests.rs"
+  ]
+ },
+ {
+  "gv100": "_nv016735rm",
+  "gp104": [
+   "_nv005947rm +0x118 -> _nv016737rm"
+  ],
+  "repo_files": [
+   "src/gpu/engine_bodies_more_tests.rs"
+  ]
+ },
+ {
+  "gv100": "_nv016844rm",
+  "gp104": [
+   "_nv005947rm +0x2e0 -> _nv016843rm"
+  ],
+  "repo_files": [
+   "src/gpu/acr_unload.rs"
+  ]
+ },
+ {
+  "gv100": "_nv016853rm",
+  "gp104": [
+   "_nv005947rm +0x2d0 -> _nv016852rm"
+  ],
+  "repo_files": [
+   "src/gpu/acr_unload.rs"
+  ]
+ },
+ {
+  "gv100": "_nv016889rm",
+  "gp104": [
+   "_nv005947rm +0x1f0 -> _nv016888rm"
+  ],
+  "repo_files": [
+   "src/gpu/acr_load.rs"
+  ]
+ },
+ {
+  "gv100": "_nv018224rm",
+  "gp104": [
+   "_nv005951rm +0x270 -> _nv018225rm"
+  ],
+  "repo_files": [
+   "src/gpu/nvdec_hs_run.rs"
+  ]
+ },
+ {
+  "gv100": "_nv018230rm",
+  "gp104": [
+   "_nv005951rm +0x260 -> _nv018229rm"
+  ],
+  "repo_files": [
+   "src/gpu/nvdec_hs_run.rs"
+  ]
+ },
+ {
+  "gv100": "_nv018387rm",
+  "gp104": [
+   "_nv005951rm +0x1f8 -> _nv046976rm"
+  ],
+  "repo_files": [
+   "src/gpu/engine_bodies_more_tests.rs"
+  ]
+ },
+ {
+  "gv100": "_nv018388rm",
+  "gp104": [
+   "_nv005951rm +0x200 -> _nv046977rm"
+  ],
+  "repo_files": [
+   "src/gpu/engine_bodies_more_tests.rs"
+  ]
+ },
+ {
+  "gv100": "_nv018459rm",
+  "gp104": [
+   "_nv005953rm +0x308 -> _nv018458rm"
+  ],
+  "repo_files": [
+   "src/gpu/bus_stage.rs"
+  ]
+ },
+ {
+  "gv100": "_nv018636rm",
+  "gp104": [
+   "_nv005953rm +0x228 -> _nv018638rm"
+  ],
+  "repo_files": [
+   "src/gpu/bus_stage.rs"
+  ]
+ },
+ {
+  "gv100": "_nv018641rm",
+  "gp104": [
+   "_nv005953rm +0x230 -> _nv018642rm"
+  ],
+  "repo_files": [
+   "src/gpu/bus_stage.rs"
+  ]
+ },
+ {
+  "gv100": "_nv018683rm",
+  "gp104": [
+   "_nv005953rm +0x1a8 -> _nv018682rm"
+  ],
+  "repo_files": [
+   "src/gpu/bus_stage.rs"
+  ]
+ },
+ {
+  "gv100": "_nv018898rm",
+  "gp104": [
+   "_nv005954rm +0x378 -> _nv018896rm"
+  ],
+  "repo_files": [
+   "src/mmu/placement.rs"
+  ]
+ },
+ {
+  "gv100": "_nv018952rm",
+  "gp104": [
+   "_nv005954rm +0x338 -> _nv018944rm"
+  ],
+  "repo_files": [
+   "src/rmapi/providers/kernel_ce.rs"
+  ]
+ },
+ {
+  "gv100": "_nv019120rm",
+  "gp104": [
+   "_nv005954rm +0x2a8 -> _nv019119rm"
+  ],
+  "repo_files": [
+   "src/rmapi/providers/class_db.rs",
+   "src/rmapi/providers/kernel_ce.rs",
+   "src/rmapi/providers/mod.rs"
+  ]
+ },
+ {
+  "gv100": "_nv019124rm",
+  "gp104": [
+   "_nv005954rm +0x2b8 -> _nv019123rm"
+  ],
+  "repo_files": [
+   "src/gpu/nvlink_gv100.rs",
+   "src/rmapi/providers/kernel_ce.rs"
+  ]
+ },
+ {
+  "gv100": "_nv020571rm",
+  "gp104": [
+   "_nv005865rm +0x2e0 -> _nv020572rm"
+  ],
+  "repo_files": [
+   "src/gpu/engine_bodies_more_tests.rs"
+  ]
+ },
+ {
+  "gv100": "_nv020782rm",
+  "gp104": [
+   "_nv005866rm +0x620 -> _nv020783rm"
+  ],
+  "repo_files": [
+   "src/gpu/engine_bodies_more_tests.rs",
+   "src/gpu/nvlink_gv100.rs"
+  ]
+ },
+ {
+  "gv100": "_nv021147rm",
+  "gp104": [
+   "_nv005866rm +0x610 -> _nv021145rm"
+  ],
+  "repo_files": [
+   "kernel/rmapi_engine.rs",
+   "src/gpu/nvlink_gv100.rs"
+  ]
+ },
+ {
+  "gv100": "_nv027311rm",
+  "gp104": [
+   "_nv005969rm +0x1b0 -> _nv027309rm"
+  ],
+  "repo_files": [
+   "src/gpu/engine_bodies_more.rs"
+  ]
+ },
+ {
+  "gv100": "_nv027672rm",
+  "gp104": [
+   "_nv005971rm +0x5d0 -> _nv027671rm"
+  ],
+  "repo_files": [
+   "src/fifo/preempt.rs"
+  ]
+ },
+ {
+  "gv100": "_nv027676rm",
+  "gp104": [
+   "_nv005971rm +0x5d8 -> _nv027675rm"
+  ],
+  "repo_files": [
+   "src/fifo/preempt.rs"
+  ]
+ },
+ {
+  "gv100": "_nv027678rm",
+  "gp104": [
+   "_nv005971rm +0x5c0 -> _nv027677rm"
+  ],
+  "repo_files": [
+   "src/fifo/preempt.rs"
+  ]
+ },
+ {
+  "gv100": "_nv027687rm",
+  "gp104": [
+   "_nv005971rm +0x600 -> _nv027685rm"
+  ],
+  "repo_files": [
+   "src/rmapi/channel.rs"
+  ]
+ },
+ {
+  "gv100": "_nv027700rm",
+  "gp104": [
+   "_nv005971rm +0x658 -> _nv027699rm"
+  ],
+  "repo_files": [
+   "src/rmapi/channel.rs"
+  ]
+ },
+ {
+  "gv100": "_nv027749rm",
+  "gp104": [
+   "_nv005970rm +0x3a0 -> _nv027748rm"
+  ],
+  "repo_files": [
+   "src/rmapi/channel.rs"
+  ]
+ },
+ {
+  "gv100": "_nv027989rm",
+  "gp104": [
+   "_nv005971rm +0x5b8 -> _nv027990rm"
+  ],
+  "repo_files": [
+   "src/rmapi/channel.rs"
+  ]
+ },
+ {
+  "gv100": "_nv028017rm",
+  "gp104": [
+   "_nv005971rm +0x530 -> _nv028016rm"
+  ],
+  "repo_files": [
+   "src/rmapi/channel.rs"
+  ]
+ },
+ {
+  "gv100": "_nv028059rm",
+  "gp104": [
+   "_nv005970rm +0x410 -> _nv028057rm"
+  ],
+  "repo_files": [
+   "src/mmu/gv100_channel.rs"
+  ]
+ },
+ {
+  "gv100": "_nv028098rm",
+  "gp104": [
+   "_nv005971rm +0x4f8 -> _nv028097rm"
+  ],
+  "repo_files": [
+   "src/mmu/engine_discovery.rs"
+  ]
+ },
+ {
+  "gv100": "_nv028258rm",
+  "gp104": [
+   "_nv005971rm +0x688 -> _nv028259rm"
+  ],
+  "repo_files": [
+   "kernel/rmapi_engine.rs",
+   "src/fifo/load.rs",
+   "src/gpu/gv100_irq_service.rs",
+   "src/rmapi/channel.rs"
+  ]
+ },
+ {
+  "gv100": "_nv028292rm",
+  "gp104": [
+   "_nv005971rm +0x5a0 -> _nv028289rm"
+  ],
+  "repo_files": [
+   "kernel/rmapi_engine.rs"
+  ]
+ },
+ {
+  "gv100": "_nv028339rm",
+  "gp104": [
+   "_nv005970rm +0x388 -> _nv028338rm"
+  ],
+  "repo_files": [
+   "src/rmapi/channel.rs"
+  ]
+ },
+ {
+  "gv100": "_nv029006rm",
+  "gp104": [
+   "_nv005974rm +0x118 -> _nv029004rm"
+  ],
+  "repo_files": [
+   "kernel/gr_bringup.rs",
+   "src/gpu/engine_bodies_more_tests.rs",
+   "src/gpu/gr_level.rs",
+   "src/gpu/lsfm_mask.rs"
+  ]
+ },
+ {
+  "gv100": "_nv029045rm",
+  "gp104": [
+   "_nv005974rm +0x100 -> _nv029044rm"
+  ],
+  "repo_files": [
+   "kernel/gr_bringup.rs",
+   "src/gpu/gr_level.rs",
+   "src/gpu/lsfm_mask.rs",
+   "src/rmapi/providers/class_db.rs"
+  ]
+ },
+ {
+  "gv100": "_nv029411rm",
+  "gp104": [
+   "_nv005975rm +0x2c8 -> _nv029410rm"
+  ],
+  "repo_files": [
+   "src/gpu/gv100_stall.rs"
+  ]
+ },
+ {
+  "gv100": "_nv029430rm",
+  "gp104": [
+   "_nv005975rm +0x2b0 -> _nv029431rm"
+  ],
+  "repo_files": [
+   "src/gpu/engine_bodies_more.rs"
+  ]
+ },
+ {
+  "gv100": "_nv031649rm",
+  "gp104": [
+   "_nv005883rm +0x1158 -> _nv031648rm",
+   "_nv005888rm +0x1158 -> _nv031648rm"
+  ],
+  "repo_files": [
+   "src/gpu/gr_fecs_start.rs"
+  ]
+ },
+ {
+  "gv100": "_nv031689rm",
+  "gp104": [
+   "_nv005883rm +0xd48 -> _nv031687rm",
+   "_nv005887rm +0xd48 -> _nv031687rm"
+  ],
+  "repo_files": [
+   "src/gpu/gr_golden.rs"
+  ]
+ },
+ {
+  "gv100": "_nv031699rm",
+  "gp104": [
+   "_nv005883rm +0xd50 -> _nv031697rm",
+   "_nv005887rm +0xd50 -> _nv031697rm"
+  ],
+  "repo_files": [
+   "src/gpu/gr_golden.rs"
+  ]
+ },
+ {
+  "gv100": "_nv031731rm",
+  "gp104": [
+   "_nv005883rm +0x1240 -> _nv031732rm",
+   "_nv005889rm +0x1240 -> _nv031732rm"
+  ],
+  "repo_files": [
+   "src/gpu/gr_golden.rs"
+  ]
+ },
+ {
+  "gv100": "_nv031833rm",
+  "gp104": [
+   "_nv005883rm +0x760 -> _nv031832rm"
+  ],
+  "repo_files": [
+   "kernel/gr_bringup.rs",
+   "src/gpu/gr_load_sequence.rs"
+  ]
+ },
+ {
+  "gv100": "_nv031876rm",
+  "gp104": [
+   "_nv005883rm +0x780 -> _nv031877rm"
+  ],
+  "repo_files": [
+   "kernel/gr_bringup.rs",
+   "src/gpu/gr_load_sequence.rs"
+  ]
+ },
+ {
+  "gv100": "_nv031879rm",
+  "gp104": [
+   "_nv005883rm +0x788 -> _nv031878rm"
+  ],
+  "repo_files": [
+   "kernel/gr_bringup.rs",
+   "src/gpu/gr_load_sequence.rs"
+  ]
+ },
+ {
+  "gv100": "_nv031915rm",
+  "gp104": [
+   "_nv005883rm +0x7d8 -> _nv031916rm"
+  ],
+  "repo_files": [
+   "src/gpu/gr_load_sequence.rs"
+  ]
+ },
+ {
+  "gv100": "_nv031918rm",
+  "gp104": [
+   "_nv005883rm +0x7e0 -> _nv031919rm"
+  ],
+  "repo_files": [
+   "src/gpu/gr_load_sequence.rs"
+  ]
+ },
+ {
+  "gv100": "_nv031920rm",
+  "gp104": [
+   "_nv005883rm +0x7c0 -> _nv031921rm"
+  ],
+  "repo_files": [
+   "src/gpu/gr_load_sequence.rs"
+  ]
+ },
+ {
+  "gv100": "_nv031922rm",
+  "gp104": [
+   "_nv005883rm +0x7d0 -> _nv031923rm"
+  ],
+  "repo_files": [
+   "src/gpu/gr_load_sequence.rs"
+  ]
+ },
+ {
+  "gv100": "_nv031926rm",
+  "gp104": [
+   "_nv005883rm +0x770 -> _nv031927rm"
+  ],
+  "repo_files": [
+   "src/gpu/gr_load_sequence.rs"
+  ]
+ },
+ {
+  "gv100": "_nv032291rm",
+  "gp104": [
+   "_nv005883rm +0x4b8 -> _nv032289rm"
+  ],
+  "repo_files": [
+   "kernel/rmapi_engine.rs"
+  ]
+ },
+ {
+  "gv100": "_nv032403rm",
+  "gp104": [
+   "_nv005883rm +0x270 -> _nv032401rm"
+  ],
+  "repo_files": [
+   "src/gpu/gr_load_sequence.rs"
+  ]
+ },
+ {
+  "gv100": "_nv032957rm",
+  "gp104": [
+   "_nv005883rm +0xe80 -> _nv032956rm",
+   "_nv005888rm +0xe80 -> _nv032956rm"
+  ],
+  "repo_files": [
+   "src/gpu/gr_load_sequence.rs"
+  ]
+ },
+ {
+  "gv100": "_nv032981rm",
+  "gp104": [
+   "_nv005883rm +0x14f0 -> _nv032982rm",
+   "_nv005890rm +0x14f0 -> _nv032982rm"
+  ],
+  "repo_files": [
+   "src/gpu/gr_fecs_start.rs"
+  ]
+ },
+ {
+  "gv100": "_nv033075rm",
+  "gp104": [
+   "_nv005883rm +0xd90 -> _nv033073rm",
+   "_nv005887rm +0xd90 -> _nv033073rm"
+  ],
+  "repo_files": [
+   "src/gpu/gr_load_sequence.rs"
+  ]
+ },
+ {
+  "gv100": "_nv033078rm",
+  "gp104": [
+   "_nv005883rm +0xef8 -> _nv033076rm",
+   "_nv005888rm +0xef8 -> _nv033076rm"
+  ],
+  "repo_files": [
+   "src/gpu/gr_init.rs"
+  ]
+ },
+ {
+  "gv100": "_nv033220rm",
+  "gp104": [
+   "_nv005883rm +0xb18 -> _nv033219rm",
+   "_nv005886rm +0xb18 -> _nv033219rm"
+  ],
+  "repo_files": [
+   "src/gpu/gr_init.rs"
+  ]
+ },
+ {
+  "gv100": "_nv033225rm",
+  "gp104": [
+   "_nv005883rm +0xa50 -> _nv033224rm",
+   "_nv005886rm +0xa50 -> _nv033224rm"
+  ],
+  "repo_files": [
+   "src/gpu/clock_gating_providers.rs"
+  ]
+ },
+ {
+  "gv100": "_nv033228rm",
+  "gp104": [
+   "_nv005883rm +0x1148 -> _nv033229rm",
+   "_nv005888rm +0x1148 -> _nv033229rm"
+  ],
+  "repo_files": [
+   "src/gpu/gr_golden.rs"
+  ]
+ },
+ {
+  "gv100": "_nv033310rm",
+  "gp104": [
+   "_nv005883rm +0xa80 -> _nv033309rm",
+   "_nv005886rm +0xa80 -> _nv033309rm"
+  ],
+  "repo_files": [
+   "src/gpu/gr_golden.rs"
+  ]
+ },
+ {
+  "gv100": "_nv033409rm",
+  "gp104": [
+   "_nv005883rm +0xa88 -> _nv033407rm",
+   "_nv005886rm +0xa88 -> _nv033407rm"
+  ],
+  "repo_files": [
+   "src/gpu/gr_golden.rs"
+  ]
+ },
+ {
+  "gv100": "_nv033420rm",
+  "gp104": [
+   "_nv005883rm +0xea8 -> _nv033418rm",
+   "_nv005888rm +0xea8 -> _nv033418rm"
+  ],
+  "repo_files": [
+   "src/gpu/gr_load_sequence.rs"
+  ]
+ },
+ {
+  "gv100": "_nv033490rm",
+  "gp104": [
+   "_nv005883rm +0x1248 -> _nv033491rm",
+   "_nv005889rm +0x1248 -> _nv033491rm"
+  ],
+  "repo_files": [
+   "src/gpu/gr_golden.rs"
+  ]
+ },
+ {
+  "gv100": "_nv033549rm",
+  "gp104": [
+   "_nv005883rm +0xbc8 -> _nv033547rm",
+   "_nv005887rm +0xbc8 -> _nv033547rm"
+  ],
+  "repo_files": [
+   "src/gpu/gr_load_sequence.rs"
+  ]
+ },
+ {
+  "gv100": "_nv033574rm",
+  "gp104": [
+   "_nv005883rm +0xbb0 -> _nv033572rm",
+   "_nv005887rm +0xbb0 -> _nv033572rm"
+  ],
+  "repo_files": [
+   "src/gpu/gr_golden.rs"
+  ]
+ },
+ {
+  "gv100": "_nv033585rm",
+  "gp104": [
+   "_nv005883rm +0xb78 -> _nv033581rm",
+   "_nv005887rm +0xb78 -> _nv033581rm"
+  ],
+  "repo_files": [
+   "kernel/rmapi_engine.rs"
+  ]
+ },
+ {
+  "gv100": "_nv033593rm",
+  "gp104": [
+   "_nv005883rm +0xb70 -> _nv033592rm",
+   "_nv005887rm +0xb70 -> _nv033592rm"
+  ],
+  "repo_files": [
+   "kernel/rmapi_engine.rs"
+  ]
+ },
+ {
+  "gv100": "_nv033606rm",
+  "gp104": [
+   "_nv005883rm +0xb60 -> _nv033604rm",
+   "_nv005887rm +0xb60 -> _nv033604rm"
+  ],
+  "repo_files": [
+   "kernel/rmapi_engine.rs"
+  ]
+ },
+ {
+  "gv100": "_nv033717rm",
+  "gp104": [
+   "_nv005883rm +0x1230 -> _nv033718rm",
+   "_nv005889rm +0x1230 -> _nv033718rm"
+  ],
+  "repo_files": [
+   "src/gpu/gr_load_sequence.rs"
+  ]
+ },
+ {
+  "gv100": "_nv033739rm",
+  "gp104": [
+   "_nv005883rm +0x1150 -> _nv033740rm",
+   "_nv005888rm +0x1150 -> _nv033740rm"
+  ],
+  "repo_files": [
+   "src/gpu/gr_golden.rs"
+  ]
+ },
+ {
+  "gv100": "_nv035877rm",
+  "gp104": [
+   "_nv005893rm +0x118 -> _nv035872rm"
+  ],
+  "repo_files": [
+   "kernel/pmu_bringup.rs",
+   "src/gpu/nvlink_gv100.rs"
+  ]
+ },
+ {
+  "gv100": "_nv036293rm",
+  "gp104": [
+   "_nv005993rm +0x4e0 -> _nv036292rm"
+  ],
+  "repo_files": [
+   "src/gpu/engine_bodies_more_tests.rs"
+  ]
+ },
+ {
+  "gv100": "_nv036916rm",
+  "gp104": [
+   "_nv005995rm +0x350 -> _nv036915rm"
+  ],
+  "repo_files": [
+   "src/gpu/engine_bodies_more.rs",
+   "src/gpu/engine_bodies_more_tests.rs"
+  ]
+ },
+ {
+  "gv100": "_nv037029rm",
+  "gp104": [
+   "_nv005995rm +0x180 -> _nv037028rm"
+  ],
+  "repo_files": [
+   "src/gpu/engine_bodies_more_tests.rs"
+  ]
+ },
+ {
+  "gv100": "_nv037527rm",
+  "gp104": [
+   "_nv005896rm +0x150 -> _nv037526rm"
+  ],
+  "repo_files": [
+   "src/gpu/mc_reset.rs"
+  ]
+ },
+ {
+  "gv100": "_nv037647rm",
+  "gp104": [
+   "_nv005896rm +0x330 -> _nv037646rm"
+  ],
+  "repo_files": [
+   "kernel/pmu_bringup.rs",
+   "src/gpu/gv100_stall_routes.rs",
+   "src/gpu/intr_table.rs"
+  ]
+ },
+ {
+  "gv100": "_nv037747rm",
+  "gp104": [
+   "_nv005896rm +0x3b8 -> _nv037748rm"
+  ],
+  "repo_files": [
+   "src/gpu/gv100_stall.rs"
+  ]
+ },
+ {
+  "gv100": "_nv037898rm",
+  "gp104": [
+   "_nv005899rm +0x3f8 -> _nv037894rm"
+  ],
+  "repo_files": [
+   "kernel/rmapi_engine.rs",
+   "src/gpu/nvlink_gv100.rs"
+  ]
+ },
+ {
+  "gv100": "_nv037932rm",
+  "gp104": [
+   "_nv005898rm +0x188 -> _nv037933rm"
+  ],
+  "repo_files": [
+   "src/gpu/nvlink_gv100.rs"
+  ]
+ },
+ {
+  "gv100": "_nv037939rm",
+  "gp104": [
+   "_nv005899rm +0x5d0 -> _nv037940rm"
+  ],
+  "repo_files": [
+   "kernel/rmapi_engine.rs",
+   "src/gpu/nvlink_gv100.rs"
+  ]
+ },
+ {
+  "gv100": "_nv037963rm",
+  "gp104": [
+   "_nv005900rm +0x720 -> _nv037966rm"
+  ],
+  "repo_files": [
+   "src/gpu/nvlink_gv100.rs"
+  ]
+ },
+ {
+  "gv100": "_nv038141rm",
+  "gp104": [
+   "_nv005899rm +0x558 -> _nv038143rm"
+  ],
+  "repo_files": [
+   "src/gpu/nvlink_gv100.rs"
+  ]
+ },
+ {
+  "gv100": "_nv038145rm",
+  "gp104": [
+   "_nv005899rm +0x550 -> _nv038146rm"
+  ],
+  "repo_files": [
+   "src/gpu/nvlink_gv100.rs"
+  ]
+ },
+ {
+  "gv100": "_nv038149rm",
+  "gp104": [
+   "_nv005899rm +0x5b8 -> _nv038150rm"
+  ],
+  "repo_files": [
+   "src/gpu/nvlink_gv100.rs"
+  ]
+ },
+ {
+  "gv100": "_nv038151rm",
+  "gp104": [
+   "_nv005899rm +0x528 -> _nv038153rm"
+  ],
+  "repo_files": [
+   "kernel/rmapi_engine.rs",
+   "src/gpu/nvlink_gv100.rs"
+  ]
+ },
+ {
+  "gv100": "_nv038156rm",
+  "gp104": [
+   "_nv005899rm +0x530 -> _nv038157rm"
+  ],
+  "repo_files": [
+   "src/gpu/nvlink_gv100.rs"
+  ]
+ },
+ {
+  "gv100": "_nv038166rm",
+  "gp104": [
+   "_nv005899rm +0x560 -> _nv038168rm"
+  ],
+  "repo_files": [
+   "kernel/rmapi_engine.rs",
+   "src/gpu/nvlink_gv100.rs"
+  ]
+ },
+ {
+  "gv100": "_nv038183rm",
+  "gp104": [
+   "_nv005899rm +0x440 -> _nv038180rm"
+  ],
+  "repo_files": [
+   "src/gpu/nvlink_gv100.rs"
+  ]
+ },
+ {
+  "gv100": "_nv038211rm",
+  "gp104": [
+   "_nv005900rm +0x638 -> _nv038207rm"
+  ],
+  "repo_files": [
+   "src/gpu/engine_bodies_more_tests.rs"
+  ]
+ },
+ {
+  "gv100": "_nv038230rm",
+  "gp104": [
+   "_nv005899rm +0x470 -> _nv038228rm"
+  ],
+  "repo_files": [
+   "src/gpu/nvlink_gv100.rs"
+  ]
+ },
+ {
+  "gv100": "_nv038279rm",
+  "gp104": [
+   "_nv005899rm +0x5e0 -> _nv038277rm"
+  ],
+  "repo_files": [
+   "kernel/rmapi_engine.rs",
+   "src/gpu/nvlink_gv100.rs"
+  ]
+ },
+ {
+  "gv100": "_nv038282rm",
+  "gp104": [
+   "_nv005899rm +0x4c0 -> _nv038283rm"
+  ],
+  "repo_files": [
+   "src/gpu/nvlink_gv100.rs"
+  ]
+ },
+ {
+  "gv100": "_nv038296rm",
+  "gp104": [
+   "_nv005899rm +0x450 -> _nv038292rm"
+  ],
+  "repo_files": [
+   "src/gpu/nvlink_gv100.rs"
+  ]
+ },
+ {
+  "gv100": "_nv038318rm",
+  "gp104": [
+   "_nv005899rm +0x468 -> _nv038316rm"
+  ],
+  "repo_files": [
+   "src/gpu/nvlink_gv100.rs"
+  ]
+ },
+ {
+  "gv100": "_nv038406rm",
+  "gp104": [
+   "_nv005898rm +0x318 -> _nv038408rm"
+  ],
+  "repo_files": [
+   "src/gpu/nvlink_gv100.rs"
+  ]
+ },
+ {
+  "gv100": "_nv038431rm",
+  "gp104": [
+   "_nv005899rm +0x5a8 -> _nv038433rm"
+  ],
+  "repo_files": [
+   "src/gpu/nvlink_gv100.rs"
+  ]
+ },
+ {
+  "gv100": "_nv038504rm",
+  "gp104": [
+   "_nv005899rm +0x5f8 -> _nv038505rm"
+  ],
+  "repo_files": [
+   "src/gpu/nvlink_gv100.rs"
+  ]
+ },
+ {
+  "gv100": "_nv038539rm",
+  "gp104": [
+   "_nv005898rm +0x2e8 -> _nv038536rm"
+  ],
+  "repo_files": [
+   "kernel/rmapi_engine.rs",
+   "src/gpu/nvlink_gv100.rs"
+  ]
+ },
+ {
+  "gv100": "_nv038543rm",
+  "gp104": [
+   "_nv005900rm +0x728 -> _nv038540rm"
+  ],
+  "repo_files": [
+   "kernel/rmapi_engine.rs"
+  ]
+ },
+ {
+  "gv100": "_nv038559rm",
+  "gp104": [
+   "_nv005899rm +0x590 -> _nv038561rm"
+  ],
+  "repo_files": [
+   "src/gpu/nvlink_gv100.rs"
+  ]
+ },
+ {
+  "gv100": "_nv039316rm",
+  "gp104": [
+   "_nv005902rm +0x170 -> _nv039315rm"
+  ],
+  "repo_files": [
+   "kernel/adapter_start.rs",
+   "src/mmu/placement.rs"
+  ]
+ },
+ {
+  "gv100": "_nv039387rm",
+  "gp104": [
+   "_nv005902rm +0x390 -> _nv039386rm"
+  ],
+  "repo_files": [
+   "src/gpu/pmu_level.rs"
+  ]
+ },
+ {
+  "gv100": "_nv039577rm",
+  "gp104": [
+   "_nv005902rm +0x1c0 -> _nv039578rm"
+  ],
+  "repo_files": [
+   "src/mmu/placement.rs"
+  ]
+ },
+ {
+  "gv100": "_nv039739rm",
+  "gp104": [
+   "_nv005904rm +0x178 -> _nv039735rm"
+  ],
+  "repo_files": [
+   "src/gpu/nvlink_gv100.rs",
+   "src/rmapi/gpu.rs",
+   "src/rmapi/providers/kernel_ce.rs"
+  ]
+ },
+ {
+  "gv100": "_nv040202rm",
+  "gp104": [
+   "_nv005912rm +0x218 -> _nv040201rm"
+  ],
+  "repo_files": [
+   "src/mmu/placement.rs"
+  ]
+ },
+ {
+  "gv100": "_nv040256rm",
+  "gp104": [
+   "_nv005912rm +0x1b8 -> _nv040255rm"
+  ],
+  "repo_files": [
+   "src/gpu/engine_bodies_more_tests.rs",
+   "src/gpu/gr_level.rs",
+   "src/gpu/intr_table.rs",
+   "src/gpu/nvdec_hs_inputs.rs"
+  ]
+ },
+ {
+  "gv100": "_nv040326rm",
+  "gp104": [
+   "_nv005912rm +0x170 -> _nv040327rm"
+  ],
+  "repo_files": [
+   "src/gpu/gr_fecs_start.rs",
+   "src/gpu/pmu_bar2.rs",
+   "src/gpu/pmu_bar2_tests.rs"
+  ]
+ },
+ {
+  "gv100": "_nv040407rm",
+  "gp104": [
+   "_nv005912rm +0x1f8 -> _nv040406rm"
+  ],
+  "repo_files": [
+   "src/fifo/load.rs",
+   "src/gpu/legacy_hal.rs"
+  ]
+ },
+ {
+  "gv100": "_nv040727rm",
+  "gp104": [
+   "_nv005914rm +0x338 -> _nv040726rm"
+  ],
+  "repo_files": [
+   "src/gpu/engine_bodies_more.rs",
+   "src/gpu/engine_bodies_more_tests.rs"
+  ]
+ },
+ {
+  "gv100": "_nv040729rm",
+  "gp104": [
+   "_nv005914rm +0x348 -> _nv040728rm"
+  ],
+  "repo_files": [
+   "src/gpu/engine_bodies_more.rs",
+   "src/gpu/engine_bodies_more_tests.rs"
+  ]
+ },
+ {
+  "gv100": "_nv040797rm",
+  "gp104": [
+   "_nv005915rm +0x428 -> _nv040796rm"
+  ],
+  "repo_files": [
+   "kernel/rmapi_node.rs",
+   "src/mmu/gr_fault.rs"
+  ]
+ },
+ {
+  "gv100": "_nv040801rm",
+  "gp104": [
+   "_nv005914rm +0x1f0 -> _nv040800rm"
+  ],
+  "repo_files": [
+   "src/uvm/replayable_faults.rs"
+  ]
+ },
+ {
+  "gv100": "_nv040829rm",
+  "gp104": [
+   "_nv005914rm +0x320 -> _nv040827rm"
+  ],
+  "repo_files": [
+   "src/gpu/engine_bodies_more_tests.rs"
+  ]
+ },
+ {
+  "gv100": "_nv040937rm",
+  "gp104": [
+   "_nv005914rm +0x368 -> _nv040936rm"
+  ],
+  "repo_files": [
+   "kernel/adapter_start.rs",
+   "src/gpu/gmmu_fault_buffer_size.rs",
+   "src/mmu/placement.rs"
+  ]
+ },
+ {
+  "gv100": "_nv043583rm",
+  "gp104": [
+   "_nv006001rm +0x140 -> _nv043585rm"
+  ],
+  "repo_files": [
+   "src/gpu/mc_reset.rs"
+  ]
+ },
+ {
+  "gv100": "_nv043619rm",
+  "gp104": [
+   "_nv006001rm +0x158 -> _nv043618rm"
+  ],
+  "repo_files": [
+   "src/gpu/gr_fecs_start.rs",
+   "src/gpu/mc_load.rs",
+   "src/gpu/nvdec_hs_run.rs",
+   "src/gpu/nvdec_hs_run_tests.rs"
+  ]
+ },
+ {
+  "gv100": "_nv044493rm",
+  "gp104": [
+   "_nv005939rm +0xdc8 -> _nv044494rm"
+  ],
+  "repo_files": [
+   "src/gpu/nvdec_hs_run.rs"
+  ]
+ },
+ {
+  "gv100": "_nv045239rm",
+  "gp104": [
+   "_nv005939rm +0xef0 -> _nv045238rm"
+  ],
+  "repo_files": [
+   "src/mmu/placement.rs"
+  ]
+ },
+ {
+  "gv100": "_nv045881rm",
+  "gp104": [
+   "_nv005937rm +0x1c8 -> _nv045880rm"
+  ],
+  "repo_files": [
+   "src/gpu/engine_bodies_more_tests.rs"
+  ]
+ },
+ {
+  "gv100": "_nv046360rm",
+  "gp104": [
+   "_nv006002rm +0x2a8 -> _nv046358rm"
+  ],
+  "repo_files": [
+   "kernel/pmu_bringup.rs"
+  ]
+ },
+ {
+  "gv100": "_nv047178rm",
+  "gp104": [
+   "_nv005945rm +0x3f8 -> _nv047174rm"
+  ],
+  "repo_files": [
+   "src/gpu/engine_bodies_more_tests.rs"
+  ]
+ },
+ {
+  "gv100": "_nv047187rm",
+  "gp104": [
+   "_nv005945rm +0x3a0 -> _nv047188rm"
+  ],
+  "repo_files": [
+   "src/gpu/engine_bodies_more_tests.rs"
+  ]
+ },
+ {
+  "gv100": "_nv047361rm",
+  "gp104": [
+   "_nv005946rm +0x7d8 -> _nv047360rm"
+  ],
+  "repo_files": [
+   "src/gpu/engine_bodies_more_tests.rs"
+  ]
+ },
+ {
+  "gv100": "_nv047367rm",
+  "gp104": [
+   "_nv005945rm +0x378 -> _nv047363rm"
+  ],
+  "repo_files": [
+   "kernel/rmapi_engine.rs",
+   "src/gpu/nvlink_gv100.rs"
+  ]
+ },
+ {
+  "gv100": "_nv047373rm",
+  "gp104": [
+   "_nv005945rm +0x310 -> _nv047375rm"
+  ],
+  "repo_files": [
+   "src/gpu/nvlink_gv100.rs"
+  ]
+ },
+ {
+  "gv100": "_nv047564rm",
+  "gp104": [
+   "_nv005945rm +0x2f8 -> _nv047563rm"
+  ],
+  "repo_files": [
+   "src/gpu/engine_bodies_more_tests.rs"
+  ]
+ },
+ {
+  "gv100": "_nv047567rm",
+  "gp104": [
+   "_nv005945rm +0x308 -> _nv047569rm"
+  ],
+  "repo_files": [
+   "src/gpu/nvlink_gv100.rs"
+  ]
+ },
+ {
+  "gv100": "_nv047574rm",
+  "gp104": [
+   "_nv005945rm +0x250 -> _nv047573rm"
+  ],
+  "repo_files": [
+   "kernel/pmu_bringup.rs"
+  ]
+ },
+ {
+  "gv100": "_nv047698rm",
+  "gp104": [
+   "_nv005945rm +0x2e8 -> _nv047693rm"
+  ],
+  "repo_files": [
+   "src/gpu/engine_bodies_more_tests.rs",
+   "src/gpu/nvlink_gv100.rs"
+  ]
+ },
+ {
+  "gv100": "_nv050687rm",
+  "gp104": [
+   "_nv006027rm +0x270 -> _nv050688rm"
+  ],
+  "repo_files": [
+   "src/gpu/engine_bodies_more_tests.rs"
+  ]
+ },
+ {
+  "gv100": "_nv051209rm",
+  "gp104": [
+   "_nv006025rm +0x168 -> _nv051212rm"
+  ],
+  "repo_files": [
+   "src/gpu/acr_inputs.rs"
+  ]
+ },
+ {
+  "gv100": "_nv052188rm",
+  "gp104": [
+   "_nv006032rm +0xa8 -> _nv052187rm"
+  ],
+  "repo_files": [
+   "src/gpu/acr_unload.rs",
+   "src/gpu/pmu_ls_start.rs"
+  ]
+ },
+ {
+  "gv100": "_nv052298rm",
+  "gp104": [
+   "_nv006033rm +0x78 -> _nv052296rm"
+  ],
+  "repo_files": [
+   "src/gpu/pmu_bar2.rs"
+  ]
+ },
+ {
+  "gv100": "_nv052403rm",
+  "gp104": [
+   "_nv006035rm +0x2f0 -> _nv052401rm"
+  ],
+  "repo_files": [
+   "src/gpu/acr_load.rs"
+  ]
+ },
+ {
+  "gv100": "_nv052412rm",
+  "gp104": [
+   "_nv006035rm +0x2f8 -> _nv052406rm"
+  ],
+  "repo_files": [
+   "src/gpu/acr_load.rs",
+   "src/gpu/pmu_ls_start.rs"
+  ]
+ },
+ {
+  "gv100": "_nv052503rm",
+  "gp104": [
+   "_nv006035rm +0x330 -> _nv052502rm"
+  ],
+  "repo_files": [
+   "src/gpu/gr_level.rs",
+   "src/gpu/gr_level_tests.rs",
+   "src/gpu/lsfm_mask.rs",
+   "src/gpu/pmu_level.rs"
+  ]
+ },
+ {
+  "gv100": "_nv059303rm",
+  "gp104": [
+   "_nv006048rm +0x1b0 -> _nv059302rm"
+  ],
+  "repo_files": [
+   "src/gpu/thermal_power.rs"
+  ]
+ },
+ {
+  "gv100": "_nv059748rm",
+  "gp104": [
+   "_nv006017rm +0x1b8 -> _nv059750rm"
+  ],
+  "repo_files": [
+   "src/mmu/placement.rs"
+  ]
+ },
+ {
+  "gv100": "_nv059886rm",
+  "gp104": [
+   "_nv006018rm +0x260 -> _nv059885rm"
+  ],
+  "repo_files": [
+   "src/gpu/rom_fw.rs"
+  ]
+ },
+ {
+  "gv100": "_nv059912rm",
+  "gp104": [
+   "_nv006018rm +0x1b8 -> _nv059913rm"
+  ],
+  "repo_files": [
+   "kernel/acr_bringup.rs"
+  ]
+ },
+ {
+  "gv100": "_nv059975rm",
+  "gp104": [
+   "_nv006018rm +0x158 -> _nv059974rm"
+  ],
+  "repo_files": [
+   "src/gpu/rom.rs"
+  ]
+ }
+]

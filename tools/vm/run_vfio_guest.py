@@ -37,6 +37,25 @@ KMODS_ORDER = [
 ]
 
 
+OPTIONAL_KMODS = {"fscache"}
+
+
+def install_kmod(base: Path, dst: Path) -> bool:
+    """Copy `base` (or its .zst/.xz/.gz variant) to `dst` as a plain .ko busybox insmod can load."""
+    for suffix, decompress in (("", None), (".zst", "zstd -dqf"), (".xz", "xz -dc"), (".gz", "gzip -dc")):
+        src = base.with_name(base.name + suffix)
+        if not src.exists():
+            continue
+        if decompress is None:
+            shutil.copy2(src, dst)
+        elif suffix == ".zst":
+            sh(f"zstd -dqf {src} -o {dst}")
+        else:
+            sh(f"{decompress} {src} > {dst}")
+        return True
+    return False
+
+
 def sh(cmd: str, check: bool = True, timeout: int = 60) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, shell=True, text=True, capture_output=True, check=check, timeout=timeout)
 
@@ -60,7 +79,7 @@ def ensure_vfio_bound(bdf: str) -> None:
     sh(f"echo {bdf} | sudo tee /sys/bus/pci/drivers/vfio-pci/bind >/dev/null")
 
 
-def build_initramfs(guest_cmd: str, extra_modparams: str, driver: str, out_dir: Path, initramfs_path: Path) -> None:
+def build_initramfs(guest_cmd: str, extra_modparams: str, driver: str, out_dir: Path, initramfs_path: Path, pre_cmd: str = "") -> None:
     fs = out_dir / "root"
     if fs.exists():
         shutil.rmtree(fs)
@@ -74,11 +93,20 @@ def build_initramfs(guest_cmd: str, extra_modparams: str, driver: str, out_dir: 
 
     kver = os.uname().release
     kbase = Path(f"/lib/modules/{kver}")
-    for _, rel in KMODS_ORDER:
-        src = kbase / rel
-        if not src.exists():
-            raise FileNotFoundError(f"Missing host kernel module: {src}")
-        shutil.copy2(src, fs / "kmods" / src.name)
+    for name, rel in KMODS_ORDER:
+        if not install_kmod(kbase / rel, fs / "kmods" / f"{name}.ko"):
+            if name in OPTIONAL_KMODS:
+                continue  # built in on this kernel (e.g. CONFIG_FSCACHE=y on 6.x/7.x)
+            raise FileNotFoundError(f"Missing host kernel module: {kbase / rel}[.zst|.xz|.gz]")
+    if driver == "stock":
+        stock_dir = kbase / "updates/dkms"
+        for name in ("nvidia", "nvidia-uvm"):
+            dst = fs / "kmods" / f"{name}.ko"
+            if not install_kmod(stock_dir / f"{name}.ko", dst):
+                fallback = ROOT / "target/stock-580-kmods" / f"{name}.ko"
+                if not fallback.exists():
+                    raise FileNotFoundError(f"Missing stock module {name}.ko in {stock_dir} or {fallback.parent}")
+                shutil.copy2(fallback, dst)
 
     if not VMLINUZ.exists():
         VMLINUZ.parent.mkdir(parents=True, exist_ok=True)
@@ -86,11 +114,8 @@ def build_initramfs(guest_cmd: str, extra_modparams: str, driver: str, out_dir: 
 
     if driver == "stock":
         load_block = f"""
-STOCK_DIR="/usr/lib/modules/{kver}/updates/dkms"
-[ -f "$STOCK_DIR/nvidia.ko" ] || STOCK_DIR="/repo/target/stock-580-kmods"
-insmod /usr/lib/modules/{kver}/kernel/drivers/gpu/drm/drm.ko && \\
-insmod "$STOCK_DIR/nvidia.ko" {extra_modparams} && \\
-insmod "$STOCK_DIR/nvidia-uvm.ko" && \\
+insmod /kmods/nvidia.ko {extra_modparams} && \\
+insmod /kmods/nvidia-uvm.ko && \\
 echo "NV_RS_VFIO_INSMOD_OK $GPU_BDFS stock" || {{ echo "NV_RS_VFIO_INSMOD_FAIL $GPU_BDFS stock"; dmesg | tail -n 40; poweroff -f; }}
 mknod -m 666 /dev/nvidiactl c 195 255 2>/dev/null || true
 i=0
@@ -153,6 +178,7 @@ else
 fi
 """
 
+    kmod_names = " ".join(name for name, _ in KMODS_ORDER)
     init_script = f"""#!/bin/busybox sh
 /bin/busybox --install -s /bin
 mount -t proc proc /proc
@@ -164,11 +190,9 @@ mount -t tmpfs -o mode=1777 tmpfs /dev/shm
 mount -t tmpfs tmpfs /tmp
 
 echo "NV_RS_VFIO_BOOT_OK"
-insmod /kmods/netfs.ko
-insmod /kmods/fscache.ko
-insmod /kmods/9pnet.ko
-insmod /kmods/9pnet_virtio.ko
-insmod /kmods/9p.ko
+for m in {kmod_names}; do
+    [ -f "/kmods/$m.ko" ] && insmod "/kmods/$m.ko"
+done
 
 mount -t 9p -o trans=virtio,version=9p2000.L,ro,msize=1048576 hostusr /usr
 mount -t 9p -o trans=virtio,version=9p2000.L,msize=1048576 repo /repo
@@ -202,6 +226,9 @@ if [ "$GPU_COUNT" -eq 0 ]; then
     echo "NV_RS_VFIO_ERROR no_nvidia_gpu_found"
     poweroff -f
 fi
+echo "NV_RS_VFIO_PRE_START"
+{pre_cmd}
+echo "NV_RS_VFIO_PRE_END"
 {load_block}
 echo "NV_RS_VFIO_RUN_START"
 {guest_cmd}
@@ -229,6 +256,9 @@ def main() -> int:
     ap.add_argument("--driver", choices=("rust", "stock"), default="rust", help="Driver to load inside the VM")
     ap.add_argument("--timeout", type=int, default=90, help="QEMU wall-clock timeout in seconds")
     ap.add_argument("--modparams", default="", help="Extra kernel module parameters")
+    ap.add_argument("--pre-cmd", default=":", help="Guest shell run before the driver is loaded (e.g. start mmiotrace)")
+    ap.add_argument("--smp", type=int, default=4, help="Guest vCPUs")
+    ap.add_argument("--ram-mb", type=int, default=0, help="Guest RAM in MiB (default: max(4096, 2048 per GPU))")
     ap.add_argument(
         "--cmd",
         default='/repo/target/hardware-hello/cuda-parity-suite /repo/target/hardware-hello/native_hello.sm70.cubin "$GPU_BDF"',
@@ -251,16 +281,16 @@ def main() -> int:
 
     for bdf in bdfs:
         ensure_vfio_bound(bdf)
-    build_initramfs(args.cmd, args.modparams, args.driver, out_dir, initramfs_path)
+    build_initramfs(args.cmd, args.modparams, args.driver, out_dir, initramfs_path, args.pre_cmd)
 
     hole64_gb = max(64, 64 * len(bdfs))
-    ram_mb = max(4096, 2048 * len(bdfs))
+    ram_mb = args.ram_mb or max(4096, 2048 * len(bdfs))
     qemu_cmd = [
         "sudo", "-n", "qemu-system-x86_64",
         "-machine", "q35,accel=kvm",
         "-cpu", "host,host-phys-bits=on",
         "-m", str(ram_mb),
-        "-smp", "4",
+        "-smp", str(args.smp),
         "-nodefaults",
         "-display", "none",
         "-serial", "stdio",
