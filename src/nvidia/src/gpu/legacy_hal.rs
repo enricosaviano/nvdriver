@@ -74,12 +74,15 @@ impl LegacyHal {
         let key = if soc_chip_id == 0 { boot0 } else { soc_chip_id };
         io.store_gpu(0xde0, 32, u64::from(boot0))?;
         io.store_gpu(0xde4, 32, u64::from(boot42))?;
+        // Factory slots this driver has a constructor trace for: GV100 (35) and GP104 (31).
+        // Both exist in the original 580.178.04 factory; other chips stay unavailable here.
         let mut slots = [false; 113];
         slots[35] = true;
+        slots[31] = true;
         let Some(index) = crate::hardware::chip_dispatch(key, boot42, &slots) else {
             return Ok(NvStatus(0x56));
         };
-        if index != 35 {
+        if index != 35 && index != 31 {
             return Err(NvStatus(0x40));
         }
         io.store_gpu(0x9e8, 32, index as u64)?;

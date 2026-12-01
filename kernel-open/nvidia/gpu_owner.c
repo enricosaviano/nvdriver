@@ -64,6 +64,10 @@ static bool runtime_engines;
 module_param(runtime_engines, bool, 0400);
 MODULE_PARM_DESC(runtime_engines, "Run faithful first-open stages through Level 9 + BAR1 and keep engines live across RM API / UVM sessions; tears down on remove");
 bool nv_rs_runtime_engines(void) { return runtime_engines; }
+static bool legacy_staged;
+module_param(legacy_staged, bool, 0400);
+MODULE_PARM_DESC(legacy_staged, "Pascal (GP10x) bring-up: route first open through the faithful staged pipeline (stage::pre_init/init/load, levels via bringup=) instead of the legacy pre-GSP stub");
+bool nv_rs_legacy_staged(void) { return legacy_staged; }
 static bool live_pci_irq = true;
 module_param(live_pci_irq, bool, 0444);
 MODULE_PARM_DESC(live_pci_irq, "Storm-guarded PCI IRQ arming in LiveEngine (default on; pass 0 to disable)");

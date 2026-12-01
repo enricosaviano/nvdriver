@@ -34,7 +34,7 @@ impl ImageInitializer {
             0,
             0x05ec6f10,
             base + 0x38,
-            0x23,
+            u64::from(chip_hal_index(self.key).unwrap_or(0)),
             base + 8,
             base + 0x38,
             base,
@@ -52,16 +52,19 @@ impl ImageInitializer {
         }
     }
 }
+/// GpuHalspecOwner chip index written by original _nv006052rm for the supported chips.
+/// The selected _nv005882rm method table (_nv031304/301/308/310rm) is identical for
+/// GV100 and GP104 (emulated NVOC init, analysis/gp104-580/nvocdump-*.txt.gz).
+pub const fn chip_hal_index(key: Key) -> Option<u16> {
+    match (key.architecture, key.implementation) {
+        (0x14, 0) => Some(0x23),
+        (0x13, 4) => Some(0x1f),
+        _ => None,
+    }
+}
 impl Architecture {
     pub fn prepare_image(base: NonZeroU64, key: Key) -> Result<ImageInitializer, NvStatus> {
-        if key
-            != (Key {
-                architecture: 0x14,
-                implementation: 0,
-                hidrev: 0,
-                tegra_type: 0,
-            })
-        {
+        if key.hidrev != 0 || key.tegra_type != 0 || chip_hal_index(key).is_none() {
             return Err(NvStatus::NOT_SUPPORTED);
         }
         base.get().checked_add(0x98).ok_or(NvStatus(0x40))?;

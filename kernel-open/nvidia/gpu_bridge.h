@@ -15,6 +15,7 @@ int nv_rs_gpu_registry_retire(void *storage,const struct nv_rs_gpu_key *);
 int nv_rs_gpu_first_open(const struct nv_rs_gpu_key *);
 bool nv_rs_hardware_inventory(void);
 u32 nv_rs_bringup_level(void);
+bool nv_rs_legacy_staged(void);
 bool nv_rs_bringup_bar1(void);
 void nv_rs_bringup_note(struct nv_rs_pci *pci, u32 code, u32 value);
 void nv_rs_hardware_inventory_log(struct nv_rs_pci *pci, u32 offset, u32 value);

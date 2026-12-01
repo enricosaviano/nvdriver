@@ -17,6 +17,15 @@ struct Store {
     value: Value,
 }
 include!("pf_constructor_metadata.rs");
+include!("pf_constructor_metadata_gp104.rs");
+/// Emulated original constructor trace for a supported (architecture, implementation).
+fn metadata_for(architecture: u32, implementation: u32) -> Option<&'static [Store]> {
+    match (architecture, implementation) {
+        (0x14, 0) => Some(GV100_PF_METADATA),
+        (0x13, 4) => Some(GP104_PF_METADATA),
+        _ => None,
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Profile {
     pub architecture: u32,
@@ -41,10 +50,11 @@ impl Profile {
     /// mode. BOOT42 arch14 is below16, so original firmware-request policy still
     /// selects legacy3 for a physical device. Display IP is literal0 at ctor.
     pub fn from_normal_pci(input: &PciSelection) -> Result<Self, NvStatus> {
-        if input.linux_is_virtfn
-            || (input.boot42 >> 24) & 63 != 0x14
-            || (input.boot42 >> 20) & 15 != 0
-        {
+        let architecture = (input.boot42 >> 24) & 63;
+        let implementation = (input.boot42 >> 20) & 15;
+        // GV100 plus GP104 (arch 0x13 impl 4, below 0x16 so also legacy runtime 3);
+        // each supported chip has its own emulated constructor trace.
+        if input.linux_is_virtfn || metadata_for(architecture, implementation).is_none() {
             return Err(NvStatus::NOT_SUPPORTED);
         }
         let virtual_device = match (input.boot4 >> 16) & 3 {
@@ -59,8 +69,8 @@ impl Profile {
             return Err(NvStatus::NOT_SUPPORTED);
         }
         Ok(Self {
-            architecture: 0x14,
-            implementation: 0,
+            architecture,
+            implementation,
             hidrev: 0,
             tegra_type: 0,
             runtime: RuntimeVariant::PfMonolithic,
@@ -131,25 +141,28 @@ pub fn construct<B: Io>(
     profile: Profile,
     identity: &Identity,
 ) -> Result<Outcome, NvStatus> {
-    if profile
-        != (Profile {
-            architecture: 0x14,
-            implementation: 0,
-            hidrev: 0,
-            tegra_type: 0,
-            runtime: RuntimeVariant::PfMonolithic,
-            display_ip_version: 0,
-        })
-    {
-        return Err(NvStatus::NOT_SUPPORTED);
-    }
+    let metadata = match metadata_for(profile.architecture, profile.implementation) {
+        Some(metadata)
+            if profile
+                == (Profile {
+                    hidrev: 0,
+                    tegra_type: 0,
+                    runtime: RuntimeVariant::PfMonolithic,
+                    display_ip_version: 0,
+                    ..profile
+                }) =>
+        {
+            metadata
+        }
+        _ => return Err(NvStatus::NOT_SUPPORTED),
+    };
     base.get()
         .checked_add(GPU_BYTES as u64)
         .ok_or(NvStatus(0x40))?;
     io.zero_gpu()?;
     // Original006647 zeroedroot/flags0 form. Rust retains the parent owner;
     // no native intrusive parent link or original C++ object is required.
-    for entry in GV100_PF_METADATA {
+    for entry in metadata {
         let value = match entry.value {
             Value::Constant(value) => value,
             Value::Gpu(offset) => base.get().checked_add(offset).ok_or(NvStatus(0x40))?,
@@ -241,6 +254,48 @@ mod tests {
         fn scratch_failure_diagnostic(&mut self) -> Result<(), NvStatus> {
             self.diagnostic = true;
             Ok(())
+        }
+    }
+    #[test]
+    fn gp104_profile_admitted_and_constructs_chip_hal_0x1f() {
+        // BOOT42 GP104: arch 0x13 [29:24], impl 4 [23:20].
+        let profile = Profile::from_normal_pci(&PciSelection {
+            boot42: 0x1340_0000,
+            boot4: 0,
+            virtualization_8f020: None,
+            linux_is_virtfn: false,
+        })
+        .unwrap();
+        assert_eq!((profile.architecture, profile.implementation), (0x13, 4));
+        assert_eq!(GP104_PF_METADATA.len(), 376);
+        let mut b = Backend {
+            gpu: vec![0; GPU_BYTES],
+            arena: vec![0; 0xcc],
+            next: BASE + 0x10000,
+            allocations: 0,
+            fail: 99,
+            diagnostic: false,
+        };
+        let identity = Identity {
+            word_c9c: 0,
+            word_ca8: 0,
+            owner_9d0: BASE + 0x30000,
+            uuid: None,
+        };
+        let result = construct(&mut b, NonZeroU64::new(BASE).unwrap(), profile, &identity).unwrap();
+        assert!(matches!(result, Outcome::Constructed(_)));
+        // GpuHalspecOwner (GPU+0x38) chip index at +0x10 and RmHalspecOwner (GPU+0x50) variant at +0x10.
+        assert_eq!(u16::from_le_bytes([b.gpu[0x48], b.gpu[0x49]]), 0x1f);
+        assert_eq!(u16::from_le_bytes([b.gpu[0x60], b.gpu[0x61]]), 2);
+        // Other Pascal chips stay unsupported until their own trace exists.
+        for boot42 in [0x1300_0000u32, 0x1320_0000, 0x1360_0000] {
+            assert!(Profile::from_normal_pci(&PciSelection {
+                boot42,
+                boot4: 0,
+                virtualization_8f020: None,
+                linux_is_virtfn: false,
+            })
+            .is_err());
         }
     }
     #[test]

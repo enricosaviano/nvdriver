@@ -28,6 +28,7 @@ extern "C" {
     fn nv_rs_rm_api_unlock();
     fn nv_rs_hardware_inventory() -> bool;
     fn nv_rs_bringup_level() -> u32;
+    fn nv_rs_legacy_staged() -> bool;
     fn nv_rs_bringup_bar1() -> bool;
     fn nv_rs_runtime_engines() -> bool;
     fn nv_rs_bringup_note(pci: *mut core::ffi::c_void, code: u32, value: u32);
@@ -1581,6 +1582,19 @@ fn run_first_open_stages(
     stages.finish_result(pre_init_outcome, init_outcome, load_outcome)
 }
 
+/// First-open prelude diagnostics (`0x4750_00ss`, ss = step): the value is the errno of a
+/// failed step (admit IRQ 1, IRQ registration 2, thread entry 3, software prepare 4,
+/// timeout setup 5). `NOTE_PRELUDE_EXECUTED` carries an executed NvStatus from step 4.
+const NOTE_PRELUDE: u32 = 0x4750_0000;
+const NOTE_PRELUDE_EXECUTED: u32 = 0x4750_0040;
+
+fn prelude_step<T>(pci: *mut core::ffi::c_void, step: u32, result: Result<T, i32>) -> Result<T, i32> {
+    if let Err(errno) = &result {
+        unsafe { nv_rs_bringup_note(pci, NOTE_PRELUDE | step, *errno as u32) };
+    }
+    result
+}
+
 /// Note codes for Maxwell (`GM107`–`GM206`) & Pascal (`GP100`–`GP108`) pre-GSP bring-up.
 const NOTE_LEGACY_CHIP: u32 = 0x4c47_0001;
 const NOTE_LEGACY_STAGE: u32 = 0x4c47_0002;
@@ -1732,6 +1746,7 @@ pub unsafe extern "C" fn nv_rs_gpu_first_open(key: *const gpu_registry::Key) -> 
             }
             if let Some(legacy_profile) =
                 nv_rs_core::gpu::legacy_hal::chip::profile_for_pmc_boot(boot.boot0, boot.boot42)
+                    .filter(|p| !(p.id.is_pascal() && unsafe { nv_rs_legacy_staged() }))
             {
                 let runtime = unsafe { nv_rs_runtime_engines() };
                 let level = if runtime {
@@ -1744,8 +1759,8 @@ pub unsafe extern "C" fn nv_rs_gpu_first_open(key: *const gpu_registry::Key) -> 
             let (pci_token, _irq) = {
                 let mut guard = lease.lock_register_io()?;
                 let pci_token = guard.pci_token();
-                device_software::admit_cold_irq(&lease, &mut guard)?;
-                let irq = ColdRegistration::register(&mut guard)?;
+                prelude_step(pci_token, 1, device_software::admit_cold_irq(&lease, &mut guard))?;
+                let irq = prelude_step(pci_token, 2, ColdRegistration::register(&mut guard))?;
                 #[cfg(nv_rs_edu_guest)]
                 if vm_verify_open_irq(guard.pci_token(), irq.mode()) != 0 {
                     return Err(-5);
@@ -1766,27 +1781,36 @@ pub unsafe extern "C" fn nv_rs_gpu_first_open(key: *const gpu_registry::Key) -> 
             let _irq_pub = ColdIrqPublish(pci_token);
             runtime_threads::with(|registry| {
                 let mut services = ThreadServices::new(UnavailableDiagnostics);
-                let mut current = registry
+                let current = registry
                     .enter(
                         nv_rs_core::gpu::thread_timeout::NODE_DEVICE_INIT,
                         nv_rs_gpu_first_open as *const () as u64,
                         &mut services,
                     )
-                    .map_err(status_errno)?
-                    .ok_or(-95)?;
+                    .map_err(status_errno);
+                let mut current = prelude_step(pci_token, 3, current.and_then(|c| c.ok_or(-95)))?;
                 let _api = ApiGuard::acquire();
                 let mut guard = lease.lock_register_io()?;
                 #[cfg(nv_rs_edu_guest)]
                 let prepared = device_software::prepare_edu(&lease, &mut guard);
                 #[cfg(not(nv_rs_edu_guest))]
                 let prepared = device_software::prepare(&lease, &mut guard);
-                prepared.map_err(|error| error.kernel)?;
-                configure_timeout_with(&lease, &mut guard, |owner, view| {
-                    if !core::ptr::eq(owner, current.registry()) {
-                        return Err(-19);
+                if let Err(error) = &prepared {
+                    if let Some(status) = error.executed {
+                        unsafe { nv_rs_bringup_note(pci_token, NOTE_PRELUDE_EXECUTED, status.0) };
                     }
-                    initialize_timeout(view, &mut current, &mut services)
-                })?;
+                }
+                prelude_step(pci_token, 4, prepared.map_err(|error| error.kernel))?;
+                prelude_step(
+                    pci_token,
+                    5,
+                    configure_timeout_with(&lease, &mut guard, |owner, view| {
+                        if !core::ptr::eq(owner, current.registry()) {
+                            return Err(-19);
+                        }
+                        initialize_timeout(view, &mut current, &mut services)
+                    }),
+                )?;
                 drop(guard);
                 let inventory = unsafe { nv_rs_hardware_inventory() };
                 let runtime = unsafe { nv_rs_runtime_engines() };
