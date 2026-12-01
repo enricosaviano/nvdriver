@@ -960,6 +960,28 @@ pub(crate) fn run(
     firmware: &Result<LoadedPack, firmware_pack::Error>,
 ) -> Result<(), i32> {
     let notes = Notes(guard.pci_token());
+    // GP104: MemorySystem+cb8 (_nv045404rm) is the same body, but its chip
+    // slots differ: +ca8 is _nv045505rm (VPR range from 0x10e5f4/0x10e5fc
+    // instead of 0x1180f4/0x1180fc) and +cc0 is _nv045386rm, true only below
+    // 0xa00 MiB of framebuffer (GV100 _nv045387rm returns 1). [O] the stock
+    // driver makes no NVDEC access at first open of the 8 GiB P104-100.
+    let boot42 = guard.read(0xa00)?;
+    if (boot42 >> 24) & 0x3f == 0x13 && (boot42 >> 20) & 0xf == 4 {
+        let vpr = guard.read(0x10_e5f4)?;
+        if vpr & 0xffff != 0 {
+            let _ = guard.read(0x10_e5fc)?;
+        }
+        let megabytes = nv_rs_core::mmu::vram::usable_bytes(guard.read(0x10_0ce0)?) >> 20;
+        let run = megabytes < 0xa00;
+        notes.note(NOTE_PREDICATE, u32::from(run));
+        if run {
+            // A GP104 board below 2.5 GiB would scrub through NVDEC; not built.
+            notes.note(NOTE_STAGE, STAGE_REFUSED);
+            return Err(-95);
+        }
+        notes.note(NOTE_STAGE, STAGE_NOT_RUN);
+        return Ok(());
+    }
     let entry = guard.read(hs::PMC_ENABLE)?;
     notes.note(NOTE_PMC_ENTRY, entry);
     if entry & NVDEC_PMC_BIT == 0 {

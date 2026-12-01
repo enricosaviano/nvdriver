@@ -145,3 +145,22 @@ Example `[D]+[O]`: FB size comes from the same `_nv041679rm` on both chips (`_nv
 1. Done: REA tooling (§5) and HAL delta (§5a).
 2. Done 2026-12-01: `target/gp104/mmiotrace-stock-cuda.txt` (stock: `cuda_vadd_ptx`, sm_61, 15 SMs, 8109 MiB, 1M-element vadd PASS) is the `[O]` reference for L5–L6. Source: `target/gp104/cuda_vadd_ptx.c`.
 3. L1–L2 implementation: REA the GP104-side functions of the `_nv005914rm`/`_nv005912rm`/`_nv005902rm`/`_nv006017rm`/`_nv005954rm` (MMU/placement) and `_nv005953rm` (bus) deltas, then wire GP104 into the staged pipeline.
+
+## 8. Status log
+
+### 2026-12-01: levels 1–5 pass in the VM, level 6 under analysis
+
+Run: `tools/vm/gp104/run_level.sh <level>` on the test host, with `legacy_staged=1`. P104-100 at `0000:01:00.0`.
+
+| Level | Result `[G]` | What made it work |
+|---|---|---|
+| prelude | OK | GP104 GPU constructor trace (`pf_constructor_metadata_gp104.rs`, emulated `_nv005722rm`+`_nv005825rm`; the same emulation reproduces GV100 381/381), GpuArch chip index `0x1f`, factory slot 31 |
+| L1 MC | OK (`4d430001=0`) | — |
+| devinit | OK (`44490004=0`, `0x2240c=2`, `0x100ce0=0x208`) | GP104 firmware pack (`tools/extract_gp104_firmware.py`, 53 records) loaded from L1; shared PMU HS boot loader `0x11432e0` |
+| L2 timer | OK | — |
+| L3 engine reset | OK | — |
+| L4 BAR2 | OK, same notes as the V100 baseline (`42320005 50000056` is the known diagnostic) | GP104 placement: hidden BAR2 = Pascal replayable fault buffer `0x2a78` (`_nv039315rm`), comptag granularity `0x800/0x10000` (`_nv045238rm`) |
+| L5 NVDEC HS | OK, not run (`4e440005=0`, stage `ffff0003`) | GP104 scrub predicate: `+cc0` is `_nv045386rm` (true only below 0xa00 MiB FB). `[O]` the stock driver makes no NVDEC access |
+| L6 PFIFO | runs to `46490001=0x60000`; some reads return `0xbad00200` / `0xbad00100` (notes `4649030a/b`, `46490310`, `46490404`) | next: compare with the FIFO HAL delta (`_nv005971rm`/`_nv005970rm`, 13 slots) and the stock trace |
+
+Caveat: `nvocdump` misses some NVOC init functions, for example `_nv005936rm` (MemorySystem). Its halspec read pattern escaped the scan heuristic. Check the owning init with `nvoc <init> <chip>` directly before relying on `hal-delta-repo-functions.json`.
