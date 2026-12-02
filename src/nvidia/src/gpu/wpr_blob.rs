@@ -683,6 +683,161 @@ fn gv100_last<'a>(
     )
 }
 
+/// Scratch bytes `compose_gp104_into` needs: the decoded netlist, the two
+/// bootloaders and the larger of the PMU and SEC2 loader descriptors.
+pub fn gp104_scratch_bytes(pack: &Pack<'_>) -> Result<usize, Error> {
+    let mut total = 0usize;
+    for descriptor in [
+        gp104::NETLIST,
+        gp104::FECS_BOOTLOADER,
+        gp104::GPCCS_BOOTLOADER,
+    ] {
+        total += record(pack, descriptor)?.header.decoded_size as usize;
+    }
+    let mut small = 0;
+    for descriptor in [gp104::PMU_LOADER, gp104::SEC2_LOADER] {
+        small = small.max(record(pack, descriptor)?.header.decoded_size as usize);
+    }
+    Ok(total + small)
+}
+
+/// The GP104 image with its four clients GPCCS, FECS, PMU and SEC2, in that
+/// header order ([O] stock 580.196.11 on a P104-100: falcon ids 3, 2, 0, 7 at
+/// LSB offsets 0x300, 0x4f00, 0xb800, 0x55600, owner 7, lazy 1/1/0/1). GP104
+/// registers no NVDEC LS client. The FECS/GPCCS images come from the GP104
+/// netlist in the same manager660 slot 3; the policy is GV100's.
+pub fn compose_gp104_into(
+    pack: &Pack<'_>,
+    inputs: &Gv100Inputs,
+    workspace: &mut Workspace,
+    scratch: &mut [u8],
+    output: &mut [u8],
+    composed: &mut Composed,
+) -> Result<(), Error> {
+    if scratch.len() < gp104_scratch_bytes(pack)? {
+        return Err(Error::Scratch);
+    }
+    let pmu_loader = Loader::parse(small(pack, gp104::PMU_LOADER, scratch, workspace)?)?;
+    let sec2_loader = Loader::parse(small(pack, gp104::SEC2_LOADER, scratch, workspace)?)?;
+    let netlist_record = record(pack, gp104::NETLIST)?;
+    let fecs_record = record(pack, gp104::FECS_BOOTLOADER)?;
+    let gpccs_record = record(pack, gp104::GPCCS_BOOTLOADER)?;
+    let (netlist_bytes, rest) = scratch.split_at_mut(netlist_record.header.decoded_size as usize);
+    let (fecs_bootloader, rest) = rest.split_at_mut(fecs_record.header.decoded_size as usize);
+    let gpccs_bootloader = rest
+        .get_mut(..gpccs_record.header.decoded_size as usize)
+        .ok_or(Error::Scratch)?;
+    decode(&netlist_record, netlist_bytes, workspace)?;
+    decode(&fecs_record, fecs_bootloader, workspace)?;
+    decode(&gpccs_record, gpccs_bootloader, workspace)?;
+    let netlist = Netlist::parse(
+        netlist_bytes,
+        gr_netlist::Limits {
+            max_bytes: netlist_bytes.len(),
+            max_regions: 4096,
+        },
+    )
+    .map_err(Error::Netlist)?;
+    let images = Images::from_selected(&netlist, gp104::NETLIST_SLOT, Architecture::Falcon)
+        .map_err(Error::Images)?;
+    let fecs = Plan::selected_gv100(
+        &images,
+        Kind::Fecs,
+        Assets {
+            bootloader: fecs_bootloader,
+            metadata: stored(pack, gp104::FECS_METADATA, 24)?,
+            signature: stored(pack, gp104::FECS_SIGNATURE, 192)?,
+        },
+        1,
+        false,
+    )
+    .map_err(Error::Image)?;
+    let gpccs = Plan::selected_gv100(
+        &images,
+        Kind::Gpccs,
+        Assets {
+            bootloader: gpccs_bootloader,
+            metadata: stored(pack, gp104::GPCCS_METADATA, 24)?,
+            signature: stored(pack, gp104::GPCCS_SIGNATURE, 192)?,
+        },
+        1,
+        false,
+    )
+    .map_err(Error::Image)?;
+    gp104_last(
+        pack,
+        inputs,
+        (pmu_loader, sec2_loader),
+        (&fecs, &gpccs),
+        workspace,
+        output,
+        composed,
+    )
+}
+
+#[inline(never)]
+fn gp104_last<'a>(
+    pack: &Pack<'a>,
+    inputs: &Gv100Inputs,
+    loaders: (Loader, Loader),
+    plans: (&'a Plan<'a>, &'a Plan<'a>),
+    workspace: &mut Workspace,
+    output: &mut [u8],
+    composed: &mut Composed,
+) -> Result<(), Error> {
+    let mut gpccs = Client {
+        entry: Entry::from_plan(plans.1, GV100_LAZY),
+        image: Image::Assembled(plans.1),
+        dma_context: 0,
+        arguments: None,
+        required: false,
+    };
+    let mut fecs = Client {
+        entry: Entry::from_plan(plans.0, GV100_LAZY),
+        image: Image::Assembled(plans.0),
+        dma_context: 0,
+        arguments: None,
+        required: false,
+    };
+    let pmu_image = record(pack, gp104::PMU_IMAGE)?;
+    let sec2_image = record(pack, gp104::SEC2_IMAGE)?;
+    let mut pmu = Client {
+        entry: Entry::from_loader(
+            signature(pack, gp104::PMU_SIGNATURE, FALCON_PMU)?,
+            loaders.0,
+            pmu_image.header.decoded_size,
+            Policy {
+                falcon_3a2: false,
+                ..GV100_LAZY
+            },
+        ),
+        image: Image::Packed(pmu_image),
+        dma_context: 0,
+        arguments: Some(dmem_bytes(inputs.pmu_hwcfg).wrapping_sub(gv100::PMU_ARGUMENT_BYTES)),
+        required: true,
+    };
+    let mut sec2 = Client {
+        entry: Entry::from_loader(
+            signature(pack, gp104::SEC2_SIGNATURE, FALCON_SEC2)?,
+            loaders.1,
+            sec2_image.header.decoded_size,
+            GV100_LAZY,
+        ),
+        image: Image::Packed(sec2_image),
+        dma_context: gv100::SEC2_DMA_CONTEXT,
+        arguments: Some(dmem_bytes(inputs.sec2_hwcfg).wrapping_sub(gv100::SEC2_ARGUMENT_BYTES)),
+        required: true,
+    };
+    compose_into(
+        &mut [&mut gpccs, &mut fecs, &mut pmu, &mut sec2],
+        inputs.region_base,
+        inputs.pmu_debug_word & 0x10_0000 != 0,
+        workspace,
+        output,
+        composed,
+    )
+}
+
 #[cfg(test)]
 #[path = "wpr_blob_tests.rs"]
 pub(crate) mod tests;

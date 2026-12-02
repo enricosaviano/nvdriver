@@ -1065,3 +1065,96 @@ fn compare_original_wpr_blob() {
     );
     assert!(composed_rows > 100);
 }
+
+/// The GP104 image built from the GP104 container (NV_RS_GP104_FIRMWARE) for
+/// the traced P104-100 equals the image the stock driver wrote to its region
+/// (NV_RS_GP104_STOCK_WPR: tools/vm/gp104/trace_vram.py --dump of the region
+/// at 0x1fef20000 from the stock mmiotrace).
+#[test]
+#[ignore = "requires the GP104 firmware container and the stock region dump"]
+fn gp104_blob_equals_the_stock_region() {
+    let bytes = std::fs::read(std::env::var_os("NV_RS_GP104_FIRMWARE").unwrap()).unwrap();
+    let stock = std::fs::read(std::env::var_os("NV_RS_GP104_STOCK_WPR").unwrap()).unwrap();
+    let pack = Pack::parse(&bytes).unwrap();
+    let mut workspace = Box::new(Workspace::new());
+    let mut scratch = vec![0u8; gp104_scratch_bytes(&pack).unwrap()];
+    let mut output = vec![0u8; 0x100000];
+    let inputs = Gv100Inputs {
+        region_base: 0x1_fef2_0000,
+        pmu_debug_word: 0x2,
+        nvdec_select_word: 1,
+        pmu_hwcfg: 0x400e_0100,
+        sec2_hwcfg: 0x2042_0100,
+    };
+    let mut composed = Composed::EMPTY;
+    compose_gp104_into(
+        &pack,
+        &inputs,
+        &mut workspace,
+        &mut scratch,
+        &mut output,
+        &mut composed,
+    )
+    .unwrap();
+    let total = composed.total_bytes as usize;
+    std::println!(
+        "total {:#x} request {:?} count {}",
+        total,
+        composed.request,
+        composed.count
+    );
+    for placed in composed.clients.iter().flatten() {
+        std::println!("{:?}", placed);
+    }
+    let mut first = None;
+    let mut mismatches = 0;
+    for offset in 0..total.min(stock.len()) {
+        if output[offset] != stock[offset] {
+            mismatches += 1;
+            first.get_or_insert(offset);
+        }
+    }
+    std::println!(
+        "mismatching bytes {mismatches}, first {:?}",
+        first.map(|o| format!("{o:#x}"))
+    );
+    if let Some(path) = std::env::var_os("NV_RS_GP104_OUR_WPR") {
+        std::fs::write(path, &output[..total]).unwrap();
+    }
+    if let Some(offset) = first {
+        let start = offset & !0xf;
+        std::println!("ours  {:02x?}", &output[start..start + 32]);
+        std::println!("stock {:02x?}", &stock[start..start + 32]);
+    }
+    // The stock trace is of 580.196.11, whose PMU and SEC2 RTOS images and
+    // their signatures differ from 580.178.04's (the 580.196.11 object holds
+    // descriptors identical to the traced PMU and SEC2 bytes). Everything
+    // else, including FECS and GPCCS, must be equal.
+    let differs = |lo: usize, hi: usize| (lo..hi).any(|o| output[o] != stock[o]);
+    let pmu = composed.clients[2].unwrap().placement;
+    let sec2 = composed.clients[3].unwrap().placement;
+    assert!(!differs(0, pmu.lsb_offset as usize));
+    assert!(!differs(
+        pmu.lsb_offset as usize + 64,
+        pmu.image_offset as usize
+    ));
+    assert!(!differs(
+        pmu.bootloader_data_offset as usize,
+        sec2.lsb_offset as usize
+    ));
+    assert!(!differs(
+        sec2.lsb_offset as usize + 64,
+        sec2.image_offset as usize
+    ));
+    assert!(!differs(sec2.bootloader_data_offset as usize, total));
+    assert_eq!(
+        [
+            composed.clients[0].unwrap().placement.lsb_offset,
+            composed.clients[1].unwrap().placement.lsb_offset,
+            pmu.lsb_offset,
+            sec2.lsb_offset
+        ],
+        [0x300, 0x4f00, 0xb800, 0x55600]
+    );
+    let _ = mismatches;
+}
