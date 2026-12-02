@@ -99,6 +99,8 @@ unsafe extern "C" {
     ) -> bool;
     fn nv_rs_p0_boost_log(gpc_from_khz: u32, gpc_to_khz: u32, xbar_to_khz: u32);
     fn nv_rs_gp104_perf() -> u32;
+    fn nv_rs_gp104_idle_s() -> u32;
+    fn nv_rs_gp104_hot_c() -> u32;
     fn nv_rs_perf_profile_log(
         index: u32,
         unit_func: u32,
@@ -2047,42 +2049,75 @@ struct Start<'a, 'b> {
     ran: bool,
 }
 
-/// GP104: replay the recorded stock perf-state load (`perf_profile`, the 'PERF' record
-/// of gp104.fw) with the PMU running, so the board leaves its VBIOS boot clocks the way
-/// the original leaves them (P0: MCLK 5005 MHz, GPC2CLK from the PMU's perf change).
-/// Each op runs in recorded order; the PMU's status for every command is logged when it
-/// is not OK (all of them with `gp104_perf=2`). A transport failure stops the replay.
+/// GP104: replay the recorded stock perf-state load (`perf_profile`, the 'PERF' record of
+/// gp104.fw) with the PMU running, so the board leaves its VBIOS boot clocks the way the
+/// original leaves them (P0: MCLK 5005 MHz), then the top GPU-Boost step. Each op runs in
+/// recorded order; the PMU's status for every command is logged when it is not OK (all of
+/// them with `gp104_perf=2`). A transport failure stops the replay.
 #[cfg(not(nv_rs_edu_guest))]
 #[inline(never)]
-fn runtime_gp104_perf(io: &mut PmuIo<'_, '_>, firmware: &LoadedPack) {
+fn runtime_gp104_perf(io: &mut PmuIo<'_, '_>, firmware: &LoadedPack) -> bool {
     let mode = unsafe { nv_rs_gp104_perf() };
     if mode == 0 {
-        return;
+        return false;
     }
     let Ok(pack) = firmware.pack() else {
-        return;
+        return false;
     };
     let Some(record) = pack.descriptor(perf_profile::PACK_DESCRIPTOR) else {
         unsafe { nv_rs_perf_profile_log(u32::MAX, 0, 0xdead, 0, 0, 0) };
-        return;
+        return false;
     };
     let profile = match perf_profile::Profile::parse(record.stored) {
         Ok(profile) => profile,
         Err(_) => {
             unsafe { nv_rs_perf_profile_log(u32::MAX, 0, 0xbad, 0, 0, 0) };
-            return;
+            return false;
         }
     };
+    let (commands, failed, last) = gp104_perf_ops(io, profile.load(), mode);
+    unsafe { nv_rs_perf_profile_log(u32::MAX, commands, last, failed, 0, 0) };
+    if failed == 0 && profile.has_section(perf_profile::SECTION_BOOST) {
+        gp104_perf_step(io, firmware, perf_profile::SECTION_BOOST, 0);
+    }
+    failed == 0
+}
+
+/// Apply one recorded perf step (`perf_profile::SECTION_*`) of the loaded profile.
+#[cfg(not(nv_rs_edu_guest))]
+#[inline(never)]
+fn gp104_perf_step(io: &mut PmuIo<'_, '_>, firmware: &LoadedPack, section: u32, temperature: u32) {
+    let Ok(pack) = firmware.pack() else {
+        return;
+    };
+    let Some(profile) = pack
+        .descriptor(perf_profile::PACK_DESCRIPTOR)
+        .and_then(|record| perf_profile::Profile::parse(record.stored).ok())
+    else {
+        return;
+    };
+    let mode = unsafe { nv_rs_gp104_perf() };
+    let (commands, failed, last) = gp104_perf_ops(io, profile.section(section), mode);
+    unsafe { nv_rs_perf_profile_log(0xffff_fffe, section, last, failed, temperature, commands) };
+}
+
+/// Run profile ops; returns (commands, failed commands, last status).
+#[cfg(not(nv_rs_edu_guest))]
+fn gp104_perf_ops<'p>(
+    io: &mut PmuIo<'_, '_>,
+    ops: impl Iterator<Item = perf_profile::Op<'p>>,
+    mode: u32,
+) -> (u32, u32, u32) {
     let mut buffer = crate::kernel_vec::KernelVec::<u8>::new();
     for _ in 0..perf_profile::MAX_REQUEST {
         if buffer.push(0).is_none() {
-            return;
+            return (0, 1, 0xffff);
         }
     }
     let saved_budget = *field!(io, budget);
     *field!(io, budget) = None;
     let (mut commands, mut failed, mut last) = (0u32, 0u32, 0u32);
-    for (index, op) in profile.ops().enumerate() {
+    for (index, op) in ops.enumerate() {
         match op {
             perf_profile::Op::Surface { offset, bytes } => {
                 let _ = io
@@ -2092,6 +2127,7 @@ fn runtime_gp104_perf(io: &mut PmuIo<'_, '_>, firmware: &LoadedPack) {
             perf_profile::Op::Write { offset, value } => {
                 let _ = io.registers.write32(offset, value);
             }
+            perf_profile::Op::Section(_) => break,
             perf_profile::Op::Command {
                 queue,
                 scratch,
@@ -2144,7 +2180,7 @@ fn runtime_gp104_perf(io: &mut PmuIo<'_, '_>, firmware: &LoadedPack) {
     }
     *field!(io, budget) = saved_budget;
     buffer.clear_and_free();
-    unsafe { nv_rs_perf_profile_log(u32::MAX, commands, last, failed, 0, 0) };
+    (commands, failed, last)
 }
 
 #[cfg(not(nv_rs_edu_guest))]
@@ -2646,11 +2682,19 @@ impl gr_bringup::WhileLoaded for Start<'_, '_> {
                                     );
                                     nvlink_ready = runtime_nvlink_boot(io.registers, firmware);
                                 }
-                                if crate::chip::is_gp104(io.registers) {
-                                    if let Some(firmware) = self.firmware {
-                                        runtime_gp104_perf(&mut io, firmware);
-                                    }
-                                }
+                                // GP104: the recorded perf-state load, then the runtime
+                                // governor below (thermal steps, P8 when idle) when it worked.
+                                let gp104_perf_fw = if crate::chip::is_gp104(io.registers) {
+                                    self.firmware.filter(|firmware| {
+                                        runtime_gp104_perf(&mut io, firmware)
+                                    })
+                                } else {
+                                    None
+                                };
+                                let mut gp104_gov = perf_profile::PerfGovernor::new(
+                                    unsafe { nv_rs_gp104_hot_c() },
+                                    unsafe { nv_rs_gp104_hot_c() }.saturating_sub(8),
+                                );
                                 let main_ctx_size = u64::from(field!(io, sizes).sizes[0]);
                                 let plan = io.parts.plan;
                                 let computed = io.parts.computed;
@@ -2666,6 +2710,14 @@ impl gr_bringup::WhileLoaded for Start<'_, '_> {
                                 };
                                 // 1) Initialize GV100 hardware PMU idle counters (GR + FB/LTC).
                                 pmu_pmgr::init_hw_idle_counters(io.registers);
+                                if gp104_perf_fw.is_some() {
+                                    // Stock's GP104 busy mask (PMU idle counter 3, #2 of the
+                                    // first-open stream) [O]: GR and the copy engines.
+                                    let _ = io.registers.write32(
+                                        pmu_pmgr::PMU_IDLE_MASK_BASE + pmu_pmgr::PMU_IDLE_STRIDE,
+                                        0x0038_0001,
+                                    );
+                                }
 
                                 // 2) Optional RM_PMU_UNIT_VOLT (0x0e) Level-3 HS voltage scaling
                                 //    when `v100_p0_volt_uv` is explicitly requested. By default
@@ -2870,6 +2922,31 @@ impl gr_bringup::WhileLoaded for Start<'_, '_> {
                                             );
                                     }
                                     let hw_util = pmu_pmgr::sample_hw_idle_utilization(regs);
+                                    if let Some(firmware) = gp104_perf_fw {
+                                        let temperature = regs
+                                            .read32(perf_profile::TEMP_SENSOR)
+                                            .ok()
+                                            .and_then(perf_profile::temperature_c);
+                                        let steps = gp104_gov.tick(
+                                            temperature,
+                                            hw_util.map(|(gr, _)| gr > 0),
+                                            unsafe { nv_rs_gp104_idle_s() },
+                                        );
+                                        if !steps.as_slice().is_empty() {
+                                            let mut pio = PmuIo {
+                                                registers: &mut *regs,
+                                                parts: unsafe { &mut *parts_ptr },
+                                            };
+                                            for &section in steps.as_slice() {
+                                                gp104_perf_step(
+                                                    &mut pio,
+                                                    firmware,
+                                                    section,
+                                                    temperature.unwrap_or(0xff),
+                                                );
+                                            }
+                                        }
+                                    }
                                     // Opt-in built-in headless idle P-state governor (#169): step
                                     // GPC down to boot clock (555 MHz) after idle_pstate_delay_s of
                                     // 0% utilization and restore P0 boost immediately on activity.

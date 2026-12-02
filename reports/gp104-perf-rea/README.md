@@ -34,9 +34,25 @@ How the profile is built `[O]`:
    PERF f0a. Stock raises clocks this way only while it sees load and drops to P8 when idle; the
    profile leaves the board at the highest step stock used (VID PWM 0x7a, GPC2CLK 3796000 kHz).
 
-Not yet done: a governor. nvidia_rs stays at that P0 boost point (no idle downclock and no
-thermal/power arbitration on the RM side; the PMU's PMGR/THERM policies are loaded). Observed
-sustained temperature in the VM tests: 52–53 °C (0x20400).
+Runtime governor (`perf_profile::PerfGovernor`, 1 Hz tick in the runtime hold). The profile
+carries four recorded perf steps as sections (stock `mmiotrace-stock-boost.txt` `[O]`):
+
+| section | commands | what |
+|---|---|---|
+| 1 boost | #105–#128, #314–#321 | top GPU-Boost step: GPC2CLK 3796 MHz, 1062.5 mV |
+| 2 cool | #306–#313 | GPC2CLK 3542 MHz, 950 mV |
+| 3 P8 | #176–#188 | memory 405 MHz (SEQ), GPC2CLK 1215 MHz, boot FBPA timings |
+| 4 P0 | #273–#285, #289–#302 | back to memory 5005 MHz with P0 timings; boost follows |
+
+- Thermal: boost → cool at `gp104_hot_c` (default 83 °C, clamped 60–90), back at hot − 8.
+  Sensor 0x20460 (bit 29 valid, °C in 16:8, nouveau `gp100_temp_get`); unreadable = hot.
+- Idle: P8 after `gp104_idle_s` (default 10, 0 = never) consecutive samples with 0 % on PMU
+  idle counter 1, whose mask is set to stock's GP104 busy mask 0x380001 (GR + copy engines);
+  the first busy sample goes back to P0 and the thermal step. Wake costs one tick (≤ 1 s).
+- `[G]`: idle → P8 (MPLL 0x98010002, VID 0x3b, 40 → 38 °C); load → P0 + boost in ~10 ms, then
+  286 GB/s and SM 1886 MHz; CUDA suite identical to stock; llama pp512 12879, tg128 206.5.
+- #286–#288 (CLK f0a, PMGR f02, THERM f02) are left out of P0: they belong to stock's state
+  reload after a reopen, and PMGR f02 makes the transport fail when sent at runtime.
 
 ## Measured before the replay `[G]` vs `[O]`
 

@@ -13,7 +13,10 @@
 //! - `1` surface: `u32` offset, `u32` length, bytes;
 //! - `2` register write: `u32` offset, `u32` value;
 //! - `3` PMU command: `u32` queue (0 HPQ, 1 LPQ), `u32` scratch bytes, `u32` length,
-//!   request bytes (the RPC as it sits at element +0x14).
+//!   request bytes (the RPC as it sits at element +0x14);
+//! - `4` section marker: `u32` id. The ops before the first marker are the state load; a
+//!   marker starts a perf step that can be applied on its own afterwards
+//!   ([`SECTION_BOOST`], [`SECTION_COOL`]).
 //!
 //! This is a board profile, not the algorithm: the record-builder functions of the
 //! original (VBIOS table → BOARDOBJ) are the follow-up that replaces it.
@@ -27,6 +30,14 @@ pub const MAX_REQUEST: usize = 0x7f0;
 /// queues, which belong to the live transport.
 pub const SURFACE_FLOOR: u32 = 0x1_0650;
 pub const SURFACE_LIMIT: u32 = 0x20_7a00;
+/// The top GPU-Boost step stock reaches under sustained load (applied after the load).
+pub const SECTION_BOOST: u32 = 1;
+/// A lower boost step for the thermal governor.
+pub const SECTION_COOL: u32 = 2;
+/// P0 -> P8 (memory clock 405 MHz, GPC2CLK 1215 MHz), as stock drops to when nothing runs.
+pub const SECTION_DOWN: u32 = 3;
+/// P8 -> P0 base; a boost section follows it.
+pub const SECTION_UP: u32 = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -52,6 +63,7 @@ pub enum Op<'a> {
         scratch: u32,
         request: &'a [u8],
     },
+    Section(u32),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -122,6 +134,7 @@ impl<'a> Profile<'a> {
                         return Err(Error::Bounds);
                     }
                 }
+                Op::Section(_) => {}
             }
             at = next;
         }
@@ -161,6 +174,10 @@ impl<'a> Profile<'a> {
                     start + pad4(len),
                 ))
             }
+            4 => {
+                let id = word(body, at + 4).ok_or(Error::Truncated)?;
+                Ok((Op::Section(id), at + 8))
+            }
             other => Err(Error::Kind(other)),
         }
     }
@@ -179,6 +196,71 @@ impl<'a> Profile<'a> {
             at: 0,
             left: self.count,
         }
+    }
+
+    /// The state-load ops: everything before the first section marker.
+    pub fn load(&self) -> impl Iterator<Item = Op<'a>> {
+        self.ops().take_while(|op| !matches!(op, Op::Section(_)))
+    }
+
+    /// The ops of section `id` (empty when the profile has none).
+    pub fn section(&self, id: u32) -> impl Iterator<Item = Op<'a>> {
+        self.ops()
+            .skip_while(move |op| *op != Op::Section(id))
+            .skip(1)
+            .take_while(|op| !matches!(op, Op::Section(_)))
+    }
+
+    pub fn has_section(&self, id: u32) -> bool {
+        self.ops().any(|op| op == Op::Section(id))
+    }
+}
+
+/// GP10x temperature sensor `NV_THERM_I2CS_SENSOR_00` (0x20460): bit 29 valid, degrees C in
+/// bits 16:8 (nouveau `gp100_temp_get`).
+pub const TEMP_SENSOR: u32 = 0x0002_0460;
+
+pub fn temperature_c(sensor: u32) -> Option<u32> {
+    (sensor & 0x2000_0000 != 0 && sensor != 0xffff_ffff).then_some((sensor & 0x1_fff8) >> 8)
+}
+
+/// Two-step thermal governor over the recorded boost steps: the top step while the board is
+/// cool, the lower one from `hot` degrees until it is back at `cool`. Stock RM lowers boost
+/// with temperature the same way, in more steps; the PMU's THERM policies and the hardware
+/// slowdown stay armed underneath.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ThermalGovernor {
+    pub hot: u32,
+    pub cool: u32,
+    section: u32,
+}
+
+impl ThermalGovernor {
+    pub const fn new(hot: u32, cool: u32) -> Self {
+        Self {
+            hot,
+            cool,
+            section: SECTION_BOOST,
+        }
+    }
+
+    pub fn section(&self) -> u32 {
+        self.section
+    }
+
+    /// The section to apply now, when it changes.
+    pub fn tick(&mut self, temperature: Option<u32>) -> Option<u32> {
+        let next = match (self.section, temperature) {
+            // An unreadable sensor is treated as hot.
+            (_, None) => SECTION_COOL,
+            (SECTION_BOOST, Some(t)) if t >= self.hot => SECTION_COOL,
+            (SECTION_COOL, Some(t)) if t <= self.cool => SECTION_BOOST,
+            (current, _) => current,
+        };
+        (next != self.section).then(|| {
+            self.section = next;
+            next
+        })
     }
 }
 
@@ -201,6 +283,79 @@ impl<'a> Iterator for Ops<'a> {
     }
 }
 
+/// Up to two sections to apply in order.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Steps {
+    list: [u32; 2],
+    len: usize,
+}
+
+impl Steps {
+    fn one(a: u32) -> Self {
+        Self {
+            list: [a, 0],
+            len: 1,
+        }
+    }
+    fn two(a: u32, b: u32) -> Self {
+        Self {
+            list: [a, b],
+            len: 2,
+        }
+    }
+    pub fn as_slice(&self) -> &[u32] {
+        &self.list[..self.len]
+    }
+}
+
+/// The GP104 runtime perf governor, one tick per second: the thermal choice between the boost
+/// steps, plus P8 after `idle_ticks` consecutive idle samples (GR + copy engines at 0 %) and
+/// back to P0 on the first busy sample. A missing utilization sample counts as busy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PerfGovernor {
+    thermal: ThermalGovernor,
+    idle_ticks: u32,
+    parked: bool,
+}
+
+impl PerfGovernor {
+    pub const fn new(hot: u32, cool: u32) -> Self {
+        Self {
+            thermal: ThermalGovernor::new(hot, cool),
+            idle_ticks: 0,
+            parked: false,
+        }
+    }
+
+    pub fn parked(&self) -> bool {
+        self.parked
+    }
+
+    /// `idle_delay` 0 disables P8.
+    pub fn tick(&mut self, temperature: Option<u32>, busy: Option<bool>, idle_delay: u32) -> Steps {
+        let busy = busy.unwrap_or(true);
+        let thermal_change = self.thermal.tick(temperature);
+        if self.parked {
+            if busy || idle_delay == 0 {
+                self.parked = false;
+                self.idle_ticks = 0;
+                return Steps::two(SECTION_UP, self.thermal.section());
+            }
+            return Steps::default();
+        }
+        if busy || idle_delay == 0 {
+            self.idle_ticks = 0;
+        } else {
+            self.idle_ticks = self.idle_ticks.saturating_add(1);
+            if self.idle_ticks >= idle_delay {
+                self.parked = true;
+                return Steps::one(SECTION_DOWN);
+            }
+        }
+        thermal_change.map(Steps::one).unwrap_or_default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     extern crate std;
@@ -209,6 +364,74 @@ mod tests {
 
     fn push(v: &mut Vec<u8>, w: u32) {
         v.extend_from_slice(&w.to_le_bytes());
+    }
+
+    #[test]
+    fn sections_split_the_profile() {
+        let mut v = Vec::new();
+        v.extend_from_slice(&MAGIC);
+        push(&mut v, 1);
+        push(&mut v, 5);
+        for (kind, a, b) in [
+            (2, 0x9a_0400, 1),
+            (4, 1, 0),
+            (2, 0x13_2000, 2),
+            (4, 2, 0),
+            (2, 0x13_2000, 3),
+        ] {
+            push(&mut v, kind);
+            push(&mut v, a);
+            if kind == 2 {
+                push(&mut v, b);
+            }
+        }
+        let p = Profile::parse(&v).unwrap();
+        let w = |ops: &mut dyn Iterator<Item = Op>| -> Vec<u32> {
+            ops.map(|op| match op {
+                Op::Write { value, .. } => value,
+                _ => 0,
+            })
+            .collect()
+        };
+        assert_eq!(w(&mut p.load()), [1]);
+        assert_eq!(w(&mut p.section(SECTION_BOOST)), [2]);
+        assert_eq!(w(&mut p.section(SECTION_COOL)), [3]);
+        assert_eq!(w(&mut p.section(7)), Vec::<u32>::new());
+        assert!(p.has_section(SECTION_COOL) && !p.has_section(7));
+    }
+
+    #[test]
+    fn perf_governor_parks_when_idle_and_wakes_on_load() {
+        let mut g = PerfGovernor::new(83, 75);
+        assert_eq!(g.tick(Some(50), Some(false), 3).as_slice(), []);
+        assert_eq!(g.tick(Some(50), Some(false), 3).as_slice(), []);
+        assert_eq!(g.tick(Some(50), Some(false), 3).as_slice(), [SECTION_DOWN]);
+        assert!(g.parked());
+        assert_eq!(g.tick(Some(50), Some(false), 3).as_slice(), []);
+        // Heating while parked is remembered and applied on wake.
+        assert_eq!(g.tick(Some(90), Some(false), 3).as_slice(), []);
+        assert_eq!(
+            g.tick(Some(90), Some(true), 3).as_slice(),
+            [SECTION_UP, SECTION_COOL]
+        );
+        assert_eq!(g.tick(Some(70), Some(true), 3).as_slice(), [SECTION_BOOST]);
+        // A missing sample is busy; P8 disabled with delay 0.
+        assert_eq!(g.tick(Some(70), None, 3).as_slice(), []);
+        for _ in 0..5 {
+            assert_eq!(g.tick(Some(70), Some(false), 0).as_slice(), []);
+        }
+    }
+
+    #[test]
+    fn thermal_governor_has_hysteresis() {
+        assert_eq!(temperature_c(0x2000_2d48), Some(45));
+        assert_eq!(temperature_c(0x0000_2d48), None);
+        let mut g = ThermalGovernor::new(83, 75);
+        assert_eq!(g.tick(Some(60)), None);
+        assert_eq!(g.tick(Some(83)), Some(SECTION_COOL));
+        assert_eq!(g.tick(Some(80)), None);
+        assert_eq!(g.tick(Some(75)), Some(SECTION_BOOST));
+        assert_eq!(g.tick(None), Some(SECTION_COOL));
     }
 
     #[test]
@@ -249,6 +472,8 @@ mod tests {
         assert!(
             matches!(ops[2], Op::Command { queue: 1, scratch: 0, request } if request[1] == 0x0e)
         );
+        assert_eq!(p.load().count(), 3);
+        assert_eq!(p.section(SECTION_BOOST).count(), 0);
         // A register outside the perf ranges is refused.
         let at = 16 + 12 + 8 + 4;
         v[at..at + 4].copy_from_slice(&0x40_0500u32.to_le_bytes());

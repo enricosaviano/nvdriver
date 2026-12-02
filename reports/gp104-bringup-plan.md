@@ -285,6 +285,6 @@ Commit `4279a95` and the one after it. Details and tables: `reports/gp104-perf-r
 - Debug path that found the FB failure: `tools/vm/gp104/perf_bisect.sh <tag> <gp104_perf> --skip-cmds=...` (guest side `perf_check.sh`: PMU state and a PRAMIN read of VRAM before and after `perf_probe`).
 
 Open:
-- No governor: the board stays at the boost point (no idle P8, no RM-side thermal/power arbitration). Next step for this: a GP104 tick in `run_runtime_hold` that drops to the P0 base step (#71–#101 end state) above a temperature threshold and back.
+- Governor done (next commit): thermal boost/cool steps and P8 when idle, see `reports/gp104-perf-rea/README.md`. Modparams `gp104_hot_c` (83), `gp104_idle_s` (10).
 - The profile is a board recording. The REA-derived builders (VBIOS perf/clk/volt tables → BOARDOBJ payloads, SEQ script generation) replace it per AGENTS §1.
 - pp512 remains ~2 % below stock with the same SM clock.

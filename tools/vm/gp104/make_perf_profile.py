@@ -16,7 +16,8 @@ GR/FECS start (#57..#70), and everything after the P0 perf change (#104.., runti
 
 Usage: make_perf_profile.py <pmu-stream.json> <gp104.fw in> <gp104.fw out> [--list]
        [--skip-units=3,6] [--skip-cmds=12,13]  (bisection)
-       [--boost=<stream.json>:<first>-<last>]  (append recorded GPU-boost steps)
+       [--boost|--cool|--down|--up=<stream.json>:<first>-<last>]  (perf-step sections 1-4:
+        top GPU-boost step, thermal fallback step, P0->P8, P8->P0; repeatable)
        [--pre-trace=<stock mmiotrace>]  (prepend RM's FB pad/VREF bank writes made before the PMU)
 """
 import hashlib
@@ -89,6 +90,11 @@ def build(cmds, listing, trace=None):
         if listing:
             print(f"pre: {len(pre)} FB writes {[(hex(o), hex(v)) for o, v in pre][:6]}")
     for c in cmds:
+        if "section" in c:
+            ops.append(struct.pack("<II", 4, c["section"]))
+            if listing:
+                print(f"-- section {c['section']}")
+            continue
         if c.get("boost"):
             pass
         elif c["n"] not in KEEP:
@@ -171,14 +177,19 @@ def main():
             SKIP_CMDS.update(int(x) for x in a.split("=", 1)[1].split(","))
     cmds = json.load(open(sys.argv[1]))
     trace = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--pre-trace=")), None)
+    # Sections (perf_profile::SECTION_*): --boost / --cool / --down / --up=<stream.json>:<a>-<b>,
+    # repeatable; each appends recorded perf-change commands to that section.
+    names = {"--boost=": 1, "--cool=": 2, "--down=": 3, "--up=": 4}
+    sections = {}
     for a in sys.argv:
-        if a.startswith("--boost="):
-            # --boost=<stream.json>:<first>-<last>: append RM's GPU-boost perf changes recorded
-            # under sustained load (CLK f0a/f0b, VOLT f05/f02, unit 0x11 f02, PERF f0a).
-            path, span = a.split("=", 1)[1].rsplit(":", 1)
-            lo, hi = (int(x) for x in span.split("-"))
-            extra = [dict(c, boost=True) for c in json.load(open(path)) if lo <= c["n"] <= hi]
-            cmds = cmds + extra
+        for prefix, sid in names.items():
+            if a.startswith(prefix):
+                path, span = a[len(prefix):].rsplit(":", 1)
+                lo, hi = (int(x) for x in span.split("-"))
+                sections.setdefault(sid, []).extend(
+                    dict(c, boost=True) for c in json.load(open(path)) if lo <= c["n"] <= hi)
+    for sid in sorted(sections):
+        cmds = cmds + [{"section": sid}] + sections[sid]
     blob, stats = build(cmds, "--list" in sys.argv, trace)
     out = repack(open(sys.argv[2], "rb").read(), blob)
     open(sys.argv[3], "wb").write(out)
