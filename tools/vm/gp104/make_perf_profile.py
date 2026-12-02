@@ -19,6 +19,10 @@ Usage: make_perf_profile.py <pmu-stream.json> <gp104.fw in> <gp104.fw out> [--li
        [--boost|--cool|--down|--up=<stream.json>:<first>-<last>]  (perf-step sections 1-4:
         top GPU-boost step, thermal fallback step, P0->P8, P8->P0; repeatable)
        [--pre-trace=<stock mmiotrace>]  (prepend RM's FB pad/VREF bank writes made before the PMU)
+       [--gpc2clk=<kHz>]  (overclock: replace the top boost step's GPC2CLK 3796000 kHz in the
+        boost-section CLK f0b / PERF f0a requests; the voltage stays 1062.5 mV)
+       [--power-limit=<mW>]  (replace the 180000 mW power-policy limits in #9's PMGR payload;
+        capped at the VBIOS maximum 217000 mW stored next to them)
 """
 import hashlib
 import json
@@ -34,6 +38,11 @@ ELEMENT = 0x800
 KEEP = set(range(1, 57)) | set(range(71, 104))
 SKIP_UNITS = set()
 SKIP_CMDS = set()
+BOOST_GPC2CLK = 3796000  # [O] pmu-stream-boost.json #316 (CLK f0b word 6) and #321 (PERF f0a word 5)
+GPC2CLK = None
+POWER_LIMIT = None
+PL_OFFSETS = (0x1C170, 0x1C174, 0x1C17C)  # [O] #9 surface: 180000 mW limits; 0x1c15c = max 217000
+PL_MAX = 217000
 
 
 def allowed(off):
@@ -106,8 +115,22 @@ def build(cmds, listing, trace=None):
         if unit == 0x0A or unit in SKIP_UNITS or c["n"] in SKIP_CMDS:
             continue
         assert req[1] == unit and len(req) >= 0x10, c["n"]
+        if GPC2CLK and c.get("boost"):
+            w = bytearray(req)
+            for i in ((6,) if unit == 0x0D and req[2] == 0x0B else (5,) if unit == 0x13 and req[2] == 0x0A else ()):
+                if struct.unpack_from("<I", w, 4 * i)[0] == BOOST_GPC2CLK:
+                    struct.pack_into("<I", w, 4 * i, GPC2CLK)
+            req = bytes(w)
         for off, hx in c["surf"]:
             b = bytes.fromhex(hx)
+            if POWER_LIMIT and c["n"] == 9 and not c.get("boost"):
+                b = bytearray(b)
+                for o in PL_OFFSETS:
+                    if off <= o < off + len(b):
+                        assert struct.unpack_from("<I", b, o - off)[0] == 180000, hex(o)
+                        assert struct.unpack_from("<I", b, 0x1C15C - off)[0] == PL_MAX
+                        struct.pack_into("<I", b, o - off, POWER_LIMIT)
+                b = bytes(b)
             lo, hi = off, off + len(b)
             # Cut out the queue/message region; drop #1's 1 MB zero fill (init_locked zeroes it).
             parts = []
@@ -175,6 +198,14 @@ def main():
             SKIP_UNITS.update(int(x, 16) for x in a.split("=", 1)[1].split(","))
         if a.startswith("--skip-cmds="):
             SKIP_CMDS.update(int(x) for x in a.split("=", 1)[1].split(","))
+        if a.startswith("--gpc2clk="):
+            global GPC2CLK
+            GPC2CLK = int(a.split("=", 1)[1])
+            assert 3000000 <= GPC2CLK <= 4300000, "GPC2CLK out of range"
+        if a.startswith("--power-limit="):
+            global POWER_LIMIT
+            POWER_LIMIT = int(a.split("=", 1)[1])
+            assert 90000 <= POWER_LIMIT <= PL_MAX, "power limit outside the VBIOS range"
     cmds = json.load(open(sys.argv[1]))
     trace = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--pre-trace=")), None)
     # Sections (perf_profile::SECTION_*): --boost / --cool / --down / --up=<stream.json>:<a>-<b>,

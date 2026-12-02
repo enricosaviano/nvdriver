@@ -60,7 +60,26 @@ static const char PTX[] =
     "  mul.wide.u32 %rd3, %r9, 4; add.u64 %rd4, %rd1, %rd3; ld.global.cg.f32 %f2, [%rd4]; add.f32 %f1, %f1, %f2;\n"
     "  add.u32 %r8, %r8, 1; setp.lt.u32 %p1, %r8, %r2; @%p1 bra GL;\n"
     "  mul.wide.u32 %rd5, %r6, 4; add.u64 %rd6, %rd2, %rd5; st.global.f32 [%rd6], %f1;\n"
-    "  ret;\n}\n";
+    "  ret;\n}\n"
+    // pattern fill / check: x[i] = hash(i ^ seed); check counts mismatches into *errs
+    ".visible .entry pat_fill(.param .u64 x, .param .u32 n, .param .u32 seed) {\n"
+    "  .reg .u32 %r<12>; .reg .u64 %rd<6>; .reg .pred %p<2>;\n"
+    "  ld.param.u64 %rd1, [x]; ld.param.u32 %r1, [n]; ld.param.u32 %r10, [seed];\n"
+    "  mov.u32 %r2, %ctaid.x; mov.u32 %r3, %ntid.x; mov.u32 %r4, %tid.x; mad.lo.u32 %r5, %r2, %r3, %r4;\n"
+    "  mov.u32 %r6, %nctaid.x; mul.lo.u32 %r6, %r6, %r3;\nFL:\n  setp.ge.u32 %p1, %r5, %r1; @%p1 bra FD;\n"
+    "  xor.b32 %r7, %r5, %r10; mul.lo.u32 %r7, %r7, -1640531535; shr.u32 %r8, %r7, 15; xor.b32 %r7, %r7, %r8;\n"
+    "  mul.wide.u32 %rd2, %r5, 4; add.u64 %rd3, %rd1, %rd2; st.global.u32 [%rd3], %r7;\n"
+    "  add.u32 %r5, %r5, %r6; bra FL;\nFD:\n  ret;\n}\n"
+    ".visible .entry pat_check(.param .u64 x, .param .u32 n, .param .u32 seed, .param .u64 errs) {\n"
+    "  .reg .u32 %r<12>; .reg .u64 %rd<6>; .reg .pred %p<3>;\n"
+    "  ld.param.u64 %rd1, [x]; ld.param.u32 %r1, [n]; ld.param.u32 %r10, [seed]; ld.param.u64 %rd5, [errs];\n"
+    "  mov.u32 %r2, %ctaid.x; mov.u32 %r3, %ntid.x; mov.u32 %r4, %tid.x; mad.lo.u32 %r5, %r2, %r3, %r4;\n"
+    "  mov.u32 %r6, %nctaid.x; mul.lo.u32 %r6, %r6, %r3; mov.u32 %r11, 0;\nKL:\n  setp.ge.u32 %p1, %r5, %r1; @%p1 bra KD;\n"
+    "  xor.b32 %r7, %r5, %r10; mul.lo.u32 %r7, %r7, -1640531535; shr.u32 %r8, %r7, 15; xor.b32 %r7, %r7, %r8;\n"
+    "  mul.wide.u32 %rd2, %r5, 4; add.u64 %rd3, %rd1, %rd2; ld.global.cg.u32 %r9, [%rd3];\n"
+    "  setp.ne.u32 %p2, %r9, %r7; @%p2 add.u32 %r11, %r11, 1;\n"
+    "  add.u32 %r5, %r5, %r6; bra KL;\nKD:\n  setp.eq.u32 %p1, %r11, 0; @%p1 bra KR;\n"
+    "  atom.global.add.u32 %r9, [%rd5], %r11;\nKR:\n  ret;\n}\n";
 
 #define L(name) name = dlsym(lib, #name)
 #define C(x) do { CUresult r_ = (x); if (r_) { printf("{\"error\":\"%s\",\"rc\":%d}\n", #x, r_); return 1; } } while (0)
@@ -79,22 +98,37 @@ int main(void) {
     L(cuInit); L(cuDeviceGet); L(cuCtxCreate_v2); L(cuMemAlloc_v2); L(cuMemcpyDtoD_v2); L(cuMemsetD32_v2);
     L(cuModuleLoadData); L(cuModuleGetFunction); L(cuLaunchKernel); L(cuEventCreate); L(cuEventRecord);
     L(cuEventSynchronize); L(cuEventElapsedTime); L(cuCtxSynchronize); L(cuMemcpyDtoH_v2);
-    int dev; CUcontext ctx; CUmodule mod; CUfunction fs, ff, fc, fg; CUevent a, b; float ms;
+    int dev; CUcontext ctx; CUmodule mod; CUfunction fs, ff, fc, fg, fpf, fpc; CUevent a, b; float ms;
     C(cuInit(0)); C(cuDeviceGet(&dev, 0)); C(cuCtxCreate_v2(&ctx, 0, dev));
     C(cuModuleLoadData(&mod, PTX)); C(cuModuleGetFunction(&fs, mod, "stream_add")); C(cuModuleGetFunction(&ff, mod, "fma_loop"));
     C(cuModuleGetFunction(&fc, mod, "clk_probe"));
     C(cuModuleGetFunction(&fg, mod, "rand_gather"));
+    C(cuModuleGetFunction(&fpf, mod, "pat_fill")); C(cuModuleGetFunction(&fpc, mod, "pat_check"));
     C(cuEventCreate(&a, 0)); C(cuEventCreate(&b, 0));
     const size_t sz = 256u << 20; unsigned n = (unsigned)(sz / 4);
     CUdeviceptr x, y, o;
     C(cuMemAlloc_v2(&x, sz)); C(cuMemAlloc_v2(&y, sz)); C(cuMemAlloc_v2(&o, 15 * 64 * 256 * 4));
     C(cuMemsetD32_v2(x, 0x3f800000, n)); C(cuCtxSynchronize());
+    // VRAM integrity: hash pattern in x, 20 D2D copies to y (the bandwidth loop below), then
+    // y and x are checked; plus a fill/check round over y itself with another seed.
+    unsigned seed = 0x5eed1234, seed2 = 0xa5a5f00d; void *pf0[] = {&x, &n, &seed};
+    C(cuLaunchKernel(fpf, 15 * 32, 1, 1, 256, 1, 1, 0, 0, pf0, 0)); C(cuCtxSynchronize());
     // warm up
     C(cuMemcpyDtoD_v2(y, x, sz)); C(cuCtxSynchronize());
     C(cuEventRecord(a, 0));
     for (int i = 0; i < 20; i++) C(cuMemcpyDtoD_v2(y, x, sz));
     C(cuEventRecord(b, 0)); C(cuEventSynchronize(b)); C(cuEventElapsedTime(&ms, a, b));
     double d2d = 2.0 * 20 * sz / (ms * 1e6);
+    unsigned errs = 0; CUdeviceptr de = o; C(cuMemsetD32_v2(de, 0, 1));
+    void *pc0[] = {&y, &n, &seed, &de}; void *pc1[] = {&x, &n, &seed, &de};
+    C(cuLaunchKernel(fpc, 15 * 32, 1, 1, 256, 1, 1, 0, 0, pc0, 0));
+    C(cuLaunchKernel(fpc, 15 * 32, 1, 1, 256, 1, 1, 0, 0, pc1, 0));
+    void *pf1[] = {&y, &n, &seed2}; void *pc2[] = {&y, &n, &seed2, &de};
+    for (int i = 0; i < 4; i++) {
+        C(cuLaunchKernel(fpf, 15 * 32, 1, 1, 256, 1, 1, 0, 0, pf1, 0));
+        C(cuLaunchKernel(fpc, 15 * 32, 1, 1, 256, 1, 1, 0, 0, pc2, 0));
+    }
+    C(cuCtxSynchronize()); C(cuMemcpyDtoH_v2(&errs, de, 4));
     void *ps[] = {&x, &y, &n};
     C(cuLaunchKernel(fs, 15 * 32, 1, 1, 256, 1, 1, 0, 0, ps, 0)); C(cuCtxSynchronize());
     C(cuEventRecord(a, 0));
@@ -119,7 +153,7 @@ int main(void) {
     C(cuLaunchKernel(fg, 15 * 64, 1, 1, 256, 1, 1, 0, 0, pg, 0));
     C(cuEventRecord(b, 0)); C(cuEventSynchronize(b)); C(cuEventElapsedTime(&ms, a, b));
     double gloads = (double)giters * 15 * 64 * 256 / (ms * 1e3);
-    printf("{\"d2d_GBps\":%.1f,\"kernel_rw_GBps\":%.1f,\"fma_GFLOPS\":%.0f,\"sm_MHz\":%.0f,\"clk_window_ms\":%.0f,\"rand_Mloads_s\":%.0f}\n",
-           d2d, kbw, gflops, sm_mhz, cr[0] / 1e6, gloads);
+    printf("{\"d2d_GBps\":%.1f,\"kernel_rw_GBps\":%.1f,\"fma_GFLOPS\":%.0f,\"sm_MHz\":%.0f,\"clk_window_ms\":%.0f,\"rand_Mloads_s\":%.0f,\"vram_errors\":%u}\n",
+           d2d, kbw, gflops, sm_mhz, cr[0] / 1e6, gloads, errs);
     return 0;
 }
