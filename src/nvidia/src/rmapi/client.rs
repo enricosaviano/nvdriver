@@ -248,6 +248,11 @@ pub trait SystemView {
     fn nvlink_link_mask(&self, _local_gpu: u32, _remote_gpu: u32) -> u8 {
         0
     }
+    /// `p2pCaps` of a GPU with itself in 0x13a: 0x67 on GV100; 0 on GP104 [O] (stock
+    /// 580.178.04 on the P104-100 reports no loopback capability).
+    fn loopback_p2p_caps(&self, _gpu_id: u32) -> u32 {
+        0x67
+    }
     /// System properties +0x6c, +0x6d and +0x6e, which select the fabric status of 0x136.
     fn fabric(&self) -> [bool; 3] {
         [false; 3]
@@ -642,7 +647,7 @@ pub fn p2p_caps_matrix(system: &dyn SystemView, params: &mut [u8]) -> NvStatus {
             }
             let idx = a * 8 + b;
             if id_a == id_b {
-                put(params, 72 + 4 * idx, 0x67);
+                put(params, 72 + 4 * idx, system.loopback_p2p_caps(id_a));
             } else {
                 let nvl_mask = system.nvlink_link_mask(id_a, id_b);
                 if nvl_mask != 0 {

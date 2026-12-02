@@ -398,6 +398,17 @@ pub(crate) unsafe fn lookup_gpu_by_uuid(uuid: &[u8; 16]) -> Option<(u8, u32)> {
     }
 }
 
+/// Whether the GPU with this id is a GP104 (for the UVM parent-GPU properties).
+pub(crate) unsafe fn gpu_is_gp104(gpu_id: u32) -> bool {
+    unsafe {
+        let ptr = RMAPI_NODE_PTR;
+        if ptr.is_null() {
+            return false;
+        }
+        (&mut *ptr).gpus.facts_mut(gpu_id).is_some_and(|facts| facts.is_gp104())
+    }
+}
+
 /// Cross-node lookup of `gpu_id` by device-node `minor` number.
 #[cfg(not(nv_rs_edu_guest))]
 pub(crate) unsafe fn gpu_id_of_minor(minor: u8) -> Option<u32> {
@@ -679,6 +690,9 @@ pub(crate) unsafe fn activate_runtime(
                 base: 0,
                 last: video_last,
             });
+            let (order, len) = crate::gr_bringup::sm_order();
+            facts.sm_order = order;
+            facts.sm_order_len = len;
         }
         (&mut *ptr::addr_of_mut!(LIVE_ENGINES)).activate(
             gpu_id,

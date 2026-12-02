@@ -1296,6 +1296,9 @@ fn sequence(
         NOTE_GRINFO,
         geometry.grinfo_544 << 16 | (geometry.grinfo_554 & 0xff) << 8 | geometry.grinfo_560 & 0xff,
     );
+    if let Ok(Ok(())) = init {
+        record_sm_order(geometry);
+    }
     match init {
         Ok(Ok(())) => notes.note(NOTE_INIT_STATUS, 0),
         Ok(Err(status)) => {
@@ -1461,5 +1464,39 @@ fn sequence(
             notes.note(NOTE_STAGE, STAGE_FAILED);
             Err(-5)
         }
+    }
+}
+
+/// SM-id order of the last successful InitLocked (one byte `gpc << 5 | tpc` per slot, at
+/// most 32), handed to the RM API node by `rmapi_node::activate_runtime` for
+/// `NV2080_CTRL_CMD_GR_GET_GLOBAL_SM_ORDER`.
+static mut SM_ORDER: [u64; 4] = [0, 0, 0, 0];
+static mut SM_ORDER_LEN: u8 = 0;
+
+fn record_sm_order(geometry: &gr_init::Geometry) {
+    let total = (geometry.grinfo_550 as usize).min(32).min(geometry.sm_tpcs.len());
+    let mut words = [0u64; 4];
+    for (slot, entry) in geometry.sm_tpcs.iter().take(total).enumerate() {
+        let byte = u64::from((entry.gpc & 7) << 5 | (entry.tpc & 0x1f));
+        words[slot / 8] |= byte << (8 * (slot % 8));
+    }
+    // SAFETY: written only from the single first-open thread before the runtime is
+    // activated; read by `sm_order` from that same thread afterwards.
+    unsafe {
+        let order = &mut *core::ptr::addr_of_mut!(SM_ORDER);
+        order[0] = words[0];
+        order[1] = words[1];
+        order[2] = words[2];
+        order[3] = words[3];
+        SM_ORDER_LEN = total as u8;
+    }
+}
+
+/// The SM-id order `record_sm_order` kept, if any.
+pub(crate) fn sm_order() -> ([u64; 4], u8) {
+    // SAFETY: see `record_sm_order`.
+    unsafe {
+        let order = &*core::ptr::addr_of!(SM_ORDER);
+        ([order[0], order[1], order[2], order[3]], SM_ORDER_LEN)
     }
 }

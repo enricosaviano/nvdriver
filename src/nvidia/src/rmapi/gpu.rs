@@ -2478,6 +2478,12 @@ pub struct GpuFacts {
     pub bars: Option<PciBars>,
     /// GV100 GPC/TPC floorsweeping masks read at attach (`0x2080122a`, `0x2080122b`, `0x20803801`).
     pub gr_fs: Option<GrFloorsweeping>,
+    /// SM-id order of the GR InitLocked (`_nv033220rm`, Graphics+b18) of the live bring-up:
+    /// one byte `gpc << 5 | tpc` per TPC slot (byte `i` of the words, little-endian),
+    /// `sm_order_len` of them (at most 32). Empty when the bring-up did not run here;
+    /// `0x2080121b` then falls back to the floorsweeping walk.
+    pub sm_order: [u64; 4],
+    pub sm_order_len: u8,
     /// Hardware FBPA/L2 ECC enabled state from `0x9a050c` bit 0 (`NV_PFB_FBPA_ECC_CONTROL`).
     pub ecc_enabled: bool,
     /// Active GV100 NVLink link bitmask from `NV_PNVL_LINK_STATE` (`0xa10000 + 0x8000 * i`,
@@ -2663,6 +2669,9 @@ impl GpuFacts {
             video: None,
             bars: None,
             gr_fs: None,
+            // black_box keeps LLVM from merging the zeroing into a memset call.
+            sm_order: [core::hint::black_box(0u64); 4],
+            sm_order_len: core::hint::black_box(0),
             ecc_enabled: false,
             active_nvlink_mask: 0,
             nvlink_links: [crate::gpu::nvlink::NvlinkLiveLinkInfo {
@@ -2728,6 +2737,12 @@ impl GpuFacts {
         (architecture, implementation) == (0x140, 0)
     }
     /// Any pre-GSP GPU (Maxwell GM10x/GM20x, Pascal GP100..GP108, Volta GV100).
+    /// GP104 (P104-100, GTX 1070/1080): `PMC_BOOT_42` architecture 0x13, implementation 4.
+    pub fn is_gp104(&self) -> bool {
+        let [architecture, implementation, _] = self.arch();
+        (architecture, implementation) == (0x130, 4)
+    }
+
     pub fn is_pre_gsp(&self) -> bool {
         matches!(self.arch()[0], 0x110 | 0x120 | 0x130 | 0x140)
     }
@@ -2846,7 +2861,12 @@ pub fn arch_info(gpu: &GpuFacts, params: &mut [u8]) -> NvStatus {
     put(params, 0, architecture);
     put(params, 4, implementation);
     put(params, 8, revision);
-    params[12] = gpu.props.subrevision;
+    // GPU+0xd38: no GV100 attach routine writes it; on the P104-100 stock reports 3 [O].
+    params[12] = if gpu.is_gp104() && gpu.props.subrevision == 0 {
+        3
+    } else {
+        gpu.props.subrevision
+    };
     status::OK
 }
 
@@ -2895,6 +2915,10 @@ pub fn gpu_name_string(gpu: &GpuFacts, params: &mut [u8]) -> NvStatus {
         0x1db8 => b"Tesla V100-SXM3-32GB",
         0x1d81 => b"NVIDIA TITAN V",
         0x1dba => b"Quadro GV100",
+        // GP104 marketing names of the 580.178.04 name table ([O] for 0x1b87 on the P104-100).
+        0x1b80 => b"NVIDIA GeForce GTX 1080",
+        0x1b81 => b"NVIDIA GeForce GTX 1070",
+        0x1b87 => b"NVIDIA P104-100",
         _ => {
             let arch = (gpu.boot0 >> 20) & 0x1ff;
             match arch {
@@ -2942,6 +2966,7 @@ pub fn gpu_short_name_string(boot0: u32, params: &mut [u8]) -> NvStatus {
         0x110..=0x11f => b"GM10x",
         0x120..=0x12f => b"GM20x",
         0x130 => b"GP100",
+        0x134 => b"GP104-A", // [O] stock on the P104-100
         0x131..=0x13f => b"GP10x",
         0x140..=0x14f => b"GV100GL-A",
         0x160..=0x16f => b"TU10x",
@@ -3001,6 +3026,12 @@ pub fn gpu_info_v2(params: &mut [u8]) -> NvStatus {
 
 /// 0x20800102 `NV2080_CTRL_CMD_GPU_GET_INFO_V2` with explicit 48-bit GPU PDI.
 pub fn gpu_info_v2_with_pdi(pdi: u64, params: &mut [u8]) -> NvStatus {
+    gpu_info_v2_chip(false, pdi, params)
+}
+
+/// `gpu_info_v2_with_pdi` for the chip at hand. GP104 [O] (stock on the P104-100): index
+/// 0x11 reads 0 and index 0x3c reads 1.
+pub fn gpu_info_v2_chip(gp104: bool, pdi: u64, params: &mut [u8]) -> NvStatus {
     let count = get(params, 0) as usize;
     if count == 0 || count > 70 {
         return status::INVALID_ARGUMENT;
@@ -3008,6 +3039,8 @@ pub fn gpu_info_v2_with_pdi(pdi: u64, params: &mut [u8]) -> NvStatus {
     for i in 0..count {
         let idx = get(params, 4 + 8 * i) & 0x7fff_ffff;
         let val = match idx {
+            0x11 if gp104 => 0,
+            0x3c if gp104 => 1,
             0x11 | 0x31 | 0x37 => 1,
             0x23 => pdi as u32,
             0x24 => (pdi >> 32) as u32,
@@ -3019,11 +3052,15 @@ pub fn gpu_info_v2_with_pdi(pdi: u64, params: &mut [u8]) -> NvStatus {
     status::OK
 }
 
-fn bus_info_lookup(gpu_id: u32, idx: u32) -> Option<u32> {
+fn bus_info_lookup(gpu_id: u32, idx: u32, gp104: bool) -> Option<u32> {
     let domain = gpu_id >> 16;
     let bus = (gpu_id >> 8) & 0xff;
     let slot = gpu_id & 0xff;
     Some(match idx {
+        // [O] stock 580.178.04 on the P104-100 (PCIe Gen1 x4 link capability).
+        0x3 if gp104 => 0x0045_3c41,
+        0x6 if gp104 => 0x0030_0604,
+        0x2d if gp104 => 0,
         0x0 => 3,            // PCIe
         0x2 => 0,            // CAPS
         0x3 => 0x0445_4103,  // PCIE_GEN_INFO (Gen3 x16)
@@ -3040,13 +3077,18 @@ fn bus_info_lookup(gpu_id: u32, idx: u32) -> Option<u32> {
 
 /// 0x20801823 `NV2080_CTRL_CMD_BUS_GET_INFO_V2` (`_nv057427rm` -> `_nv029319rm` [D], 420 bytes).
 pub fn bus_info_v2(gpu_id: u32, params: &mut [u8]) -> NvStatus {
+    bus_info_v2_chip(gpu_id, false, params)
+}
+
+/// `bus_info_v2` for the chip at hand.
+pub fn bus_info_v2_chip(gpu_id: u32, gp104: bool, params: &mut [u8]) -> NvStatus {
     let count = get(params, 0) as usize;
     if count == 0 || count > 0x33 {
         return status::INVALID_ARGUMENT;
     }
     for i in 0..count {
         let idx = get(params, 4 + 8 * i);
-        let Some(val) = bus_info_lookup(gpu_id, idx) else {
+        let Some(val) = bus_info_lookup(gpu_id, idx, gp104) else {
             return status::INVALID_ARGUMENT;
         };
         put(params, 8 + 8 * i, val);
@@ -3068,7 +3110,7 @@ pub fn bus_info_v1(gpu_id: u32, params: &[u8], nested: &mut [u8]) -> NvStatus {
     }
     for i in 0..count {
         let idx = get(nested, 8 * i);
-        let Some(val) = bus_info_lookup(gpu_id, idx) else {
+        let Some(val) = bus_info_lookup(gpu_id, idx, false) else {
             return status::NOT_SUPPORTED;
         };
         put(nested, 8 * i + 4, val);
@@ -3089,6 +3131,19 @@ pub fn fb_info_v2_with_usable(
     allocated_vram_bytes: u64,
     params: &mut [u8],
 ) -> NvStatus {
+    fb_info_v2_chip(false, bars, usable_vram_bytes, allocated_vram_bytes, params)
+}
+
+/// `fb_info_v2_with_usable` for the chip at hand. GP104 values are [O], stock 580.178.04 on
+/// the P104-100: 8 GiB GDDR5X (type 0x10) on a 256-bit bus, 4 FBPs, LTC mask 0xf, 2 MiB L2,
+/// indices 0x22/0x23 = 8/0x10, and a heap 0x14ac0 KiB below the RAM size.
+pub fn fb_info_v2_chip(
+    gp104: bool,
+    bars: &PciBars,
+    usable_vram_bytes: u64,
+    allocated_vram_bytes: u64,
+    params: &mut [u8],
+) -> NvStatus {
     let count = get(params, 0) as usize;
     if count == 0 || count > 128 {
         return status::INVALID_ARGUMENT;
@@ -3100,7 +3155,7 @@ pub fn fb_info_v2_with_usable(
     } else {
         0x200_0000 // 32 GiB in KiB
     };
-    let heap_kib = ram_kib.saturating_sub(0x4_4780);
+    let heap_kib = ram_kib.saturating_sub(if gp104 { 0x1_4ac0 } else { 0x4_4780 });
     let free_kib = heap_kib.saturating_sub((allocated_vram_bytes >> 10) as u32);
     let bar1_kib = if bars.bar1_size >= (1u64 << 20) {
         (bars.bar1_size >> 10) as u32
@@ -3117,6 +3172,13 @@ pub fn fb_info_v2_with_usable(
             0x8 => ram_kib,
             0x9 => heap_kib,
             0x16 => free_kib,
+            0xb if gp104 => 0x100,
+            0xd if gp104 => 0x10,
+            0x19 if gp104 => 4,
+            0x1a if gp104 => 0xf,
+            0x1b if gp104 => 0x20_0000,
+            0x22 if gp104 => 8,
+            0x23 if gp104 => 0x10,
             0xb => 0x1000, // 4096-bit HBM2 bus width
             0xd => 0xf,    // HBM2
             0x10 | 0x17 | 0x18 | 0x30 | 0x32 | 0x33 | 0x34 | 0x36 | 0x3a => 0,
@@ -3351,6 +3413,38 @@ pub fn gr_caps_v2(params: &mut [u8]) -> NvStatus {
     status::OK
 }
 
+/// 0x20801227 on GP104. [O] stock 580.196.11 on a P104-100: the GV100 table with
+/// byte 1 = 0x62, byte 18 = 0x00 and byte 21 = 0x83.
+pub fn gr_caps_v2_gp104(params: &mut [u8]) -> NvStatus {
+    const GP104_GR_CAPS: [u8; 23] = [
+        0xb0, 0x62, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x10, 0x01, 0x08, 0x00,
+        0x10, 0x10, 0x00, 0x00, 0x00, 0x04, 0x83, 0x00,
+    ];
+    if params.len() < 0x29 {
+        return status::INVALID_PARAM_STRUCT;
+    }
+    clear(params);
+    for (i, &b) in GP104_GR_CAPS.iter().enumerate() {
+        params[i] = b;
+    }
+    params[0x28] = 1;
+    status::OK
+}
+
+/// 0x20800170 `NV2080_CTRL_CMD_GPU_GET_ENGINES` on GP104. [O] stock 580.196.11 on a
+/// P104-100 lists 7 engines: GR0 (1), COPY0..3 (9..0xc), 0x22 and 0x26.
+pub fn engines_gp104(params: &mut [u8]) -> NvStatus {
+    const GP104_ENGINES: [u32; 7] = [1, 9, 0xa, 0xb, 0xc, 0x22, 0x26];
+    if params.len() < 4 + 4 * GP104_ENGINES.len() {
+        return status::INVALID_STATE;
+    }
+    params[..4].copy_from_slice(&(GP104_ENGINES.len() as u32).to_le_bytes());
+    for (i, engine) in GP104_ENGINES.into_iter().enumerate() {
+        params[4 + 4 * i..8 + 4 * i].copy_from_slice(&engine.to_le_bytes());
+    }
+    status::OK
+}
+
 /// 0x2080121b `NV2080_CTRL_CMD_GR_GET_GLOBAL_SM_ORDER` (`_nv058169rm` [D], 9240 bytes):
 /// round-robin across active GPCs and their active TPCs, `sms_per_tpc` SMs per TPC, 9 x u16 per SM.
 pub fn gr_global_sm_order(fs: &GrFloorsweeping, params: &mut [u8]) -> NvStatus {
@@ -3412,6 +3506,43 @@ pub fn gr_global_sm_order_for_arch(
     status::OK
 }
 
+/// 0x2080121b `NV2080_CTRL_CMD_GR_GET_GLOBAL_SM_ORDER` from the SM-id table the GR
+/// InitLocked built (`_nv033220rm`): slot `i` is global TPC `i`, its SMs follow each other,
+/// `{gpcId, localTpcId, localSmId, globalTpcId, 0...}` in 18-byte entries, the SM and TPC
+/// counts at +0x2400. Matches stock 580.178.04 on the P104-100 [O].
+pub fn gr_global_sm_order_from_init(
+    arch: [u32; 3],
+    order: &[u64; 4],
+    len: u8,
+    params: &mut [u8],
+) -> NvStatus {
+    let (sms_per_tpc, _) = gr_arch_sm_params(arch);
+    let len = usize::from(len).min(32);
+    let mut num_sm = 0u16;
+    for slot in 0..len {
+        let byte = (order[slot / 8] >> (8 * (slot % 8))) as u16 & 0xff;
+        let entry = (byte >> 5) << 8 | (byte & 0x1f);
+        for sm in 0..(sms_per_tpc as u16) {
+            if num_sm >= 0x200 {
+                break;
+            }
+            let base = usize::from(num_sm) * 18;
+            let words: [u16; 4] = [entry >> 8, entry & 0xff, sm, slot as u16];
+            for (w_idx, &w) in words.iter().enumerate() {
+                params[base + 2 * w_idx] = (w & 0xff) as u8;
+                params[base + 2 * w_idx + 1] = (w >> 8) as u8;
+            }
+            num_sm += 1;
+        }
+    }
+    let num_tpc = len as u16;
+    params[0x2400] = (num_sm & 0xff) as u8;
+    params[0x2401] = (num_sm >> 8) as u8;
+    params[0x2402] = (num_tpc & 0xff) as u8;
+    params[0x2403] = (num_tpc >> 8) as u8;
+    status::OK
+}
+
 /// 0x20802a0a `NV2080_CTRL_CMD_CE_GET_ALL_CAPS` (`_nv057478rm`, 136 bytes).
 ///
 /// Matches GV100 PCE-LCE auto-config table (`DAT_00f8f4a0` in `_nv039739rm`):
@@ -3435,6 +3566,22 @@ pub fn ce_all_caps(active_nvlink_mask: u32, params: &mut [u8]) -> NvStatus {
     }
     if params.len() >= 0x84 {
         params[0x80] = present_mask;
+    }
+    status::OK
+}
+
+/// 0x20802a0a on GP104: Pascal has no PCE-LCE auto-configuration (KernelCE+178
+/// `_nv039735rm` and +180 `_nv039742rm` return 0), so the four LCEs keep fixed
+/// capabilities. [O] stock 580.196.11 on a P104-100 answers caps 0x3e3, 0x3e3, 0x3e0,
+/// 0x3e0 and present mask 0x0f.
+pub fn ce_all_caps_gp104(params: &mut [u8]) -> NvStatus {
+    clear(params);
+    for (i, cap) in [0x03e3u16, 0x03e3, 0x03e0, 0x03e0].into_iter().enumerate() {
+        params[2 * i] = (cap & 0xff) as u8;
+        params[2 * i + 1] = (cap >> 8) as u8;
+    }
+    if params.len() >= 0x84 {
+        params[0x80] = 0x0f;
     }
     status::OK
 }
@@ -5468,10 +5615,10 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
                 } else {
                     0x0000_d2c3_d23f_25ce
                 };
-                gpu_info_v2_with_pdi(pdi, params)
+                gpu_info_v2_chip(gpu.is_gp104(), pdi, params)
             }
             CMD_BUS_INFO => bus_info_v1(entry.gpu_id, params, self.nested),
-            CMD_BUS_INFO_V2 => bus_info_v2(entry.gpu_id, params),
+            CMD_BUS_INFO_V2 => bus_info_v2_chip(entry.gpu_id, gpu.is_gp104(), params),
             CMD_BIOS_INFO => crate::rmapi::nvml_ctrl::bios_info_v1_with_version(
                 gpu.bios_version,
                 gpu.bios_oem_version,
@@ -5615,7 +5762,9 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
                         .video
                         .map_or(0, |v| v.last.saturating_add(1).saturating_add(0x2000_0000));
                     match self.classes.memory.video_allocated_bytes(entry.gpu_id) {
-                        Ok(used) => fb_info_v2_with_usable(bars, usable_vram, used, params),
+                        Ok(used) => {
+                            fb_info_v2_chip(gpu.is_gp104(), bars, usable_vram, used, params)
+                        }
                         Err(st) => st,
                     }
                 }
@@ -5696,6 +5845,8 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
                 }
                 status::OK
             }
+            // [O] 580.178.04 on the P104-100 (GP104, no ECC): NV_ERR_NOT_SUPPORTED.
+            CMD_GPU_ECC_STATUS if gpu.is_gp104() => status::NOT_SUPPORTED,
             CMD_GPU_ECC_STATUS => {
                 clear(params);
                 if gpu.ecc_enabled && params.len() >= 0xf4 {
@@ -5713,6 +5864,11 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
                 );
                 let link_mask = (1u64 << profile.max_links) - 1;
                 crate::gpu::nvlink::encode_caps(profile, link_mask, link_mask, params)
+            }
+            // [O] 580.178.04 on the P104-100: GP104 has no NVLink; status OK, every field zero.
+            CMD_NVLINK_STATUS if gpu.is_gp104() => {
+                clear(params);
+                status::OK
             }
             CMD_NVLINK_STATUS => {
                 let local_pci = gpu.pci_device_id;
@@ -5944,6 +6100,7 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
                 );
                 status::OK
             }
+            CMD_CE_ALL_CAPS if gpu.is_gp104() => ce_all_caps_gp104(params),
             CMD_CE_ALL_CAPS => match gpu.ce {
                 CeState::Loaded(_) => ce_all_caps(gpu.active_nvlink_mask, params),
                 _ => status::NOT_SUPPORTED,
@@ -6060,10 +6217,14 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
                 Some(fs) => gr_info_for_arch(gpu.arch(), fs, params, self.nested),
                 None => status::NOT_SUPPORTED,
             },
+            CMD_GR_CAPS_V2 if gpu.is_gp104() => gr_caps_v2_gp104(params),
             CMD_GR_CAPS_V2 => match &gpu.gr_fs {
                 Some(_) => gr_caps_v2(params),
                 None => status::NOT_SUPPORTED,
             },
+            CMD_GR_GLOBAL_SM_ORDER if gpu.sm_order_len != 0 => {
+                gr_global_sm_order_from_init(gpu.arch(), &gpu.sm_order, gpu.sm_order_len, params)
+            }
             CMD_GR_GLOBAL_SM_ORDER => match &gpu.gr_fs {
                 Some(fs) => gr_global_sm_order_for_arch(gpu.arch(), fs, params),
                 None => status::NOT_SUPPORTED,
@@ -6279,10 +6440,14 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
             CMD_HOST_CAPS => host_caps(&system, &gpu.props, params),
             CMD_ENGINES => {
                 let stage = gpu.engine_stage();
+                let gp104 = gpu.is_gp104();
                 // The handler takes the GPU's device lock itself (`_nv054100rm`), which
                 // fails for a GPU that gpumgrGetGpu no longer returns.
                 if self.gpus.instance_of(entry.gpu_id).is_none() {
                     return status::INVALID_DEVICE;
+                }
+                if gp104 {
+                    return engines_gp104(params);
                 }
                 match stage {
                     Some(stage) => kernel_ce::engines(stage, params),

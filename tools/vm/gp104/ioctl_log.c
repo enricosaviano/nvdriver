@@ -1,0 +1,78 @@
+// LD_PRELOAD shim: log every NVIDIA RM ioctl (escape code, RM control cmd / alloc class,
+// status, and the first parameter bytes after the call) to $NV_IOCTL_LOG (default stderr).
+// Userspace only; used to diff libcuda's conversation with stock nvidia.ko and nvidia_rs.ko.
+// Build: cc -O2 -shared -fPIC -o ioctl_log.so ioctl_log.c -ldl
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <unistd.h>
+
+typedef int (*ioctl_fn)(int, unsigned long, ...);
+static FILE *out;
+static uint32_t dump_max = 64;
+
+typedef struct {
+    uint32_t hClient, hObject, cmd, flags;
+    uint64_t params;
+    uint32_t paramsSize, status;
+} nv_rm_control_t;
+
+typedef struct {
+    uint32_t hRoot, hObjectParent, hObjectNew, hClass;
+    uint64_t pAllocParms;
+    uint32_t paramsSize, status;
+} nv_rm_alloc_t;
+
+static void dump(const uint8_t *p, uint32_t n) {
+    if (!p) return;
+    if (n > dump_max) n = dump_max;
+    while (n > 0 && p[n - 1] == 0) n--;
+    for (uint32_t i = 0; i < n; i++) fprintf(out, "%s%02x", (i % 4) ? "" : " ", p[i]);
+}
+
+int ioctl(int fd, unsigned long req, ...) {
+    static ioctl_fn real;
+    va_list ap;
+    va_start(ap, req);
+    void *arg = va_arg(ap, void *);
+    va_end(ap);
+    if (!real) real = (ioctl_fn)dlsym(RTLD_NEXT, "ioctl");
+    if (!out) {
+        const char *path = getenv("NV_IOCTL_LOG");
+        out = path ? fopen(path, "a") : stderr;
+        if (!out) out = stderr;
+        setvbuf(out, NULL, _IOLBF, 0);
+        const char *dm = getenv("NV_IOCTL_DUMP");
+        if (dm) dump_max = (uint32_t)strtoul(dm, NULL, 0);
+    }
+    int rc = real(fd, req, arg);
+    if (_IOC_TYPE(req) == 0 && _IOC_DIR(req) == _IOC_NONE && arg) {
+        // nvidia-uvm: the command is the request number; parameter sizes are not encoded,
+        // so dump the first 0x80 bytes (rmStatus is the last word of most structs).
+        fprintf(out, "UVM %lu rc %d :", req, rc);
+        dump(arg, 0x80);
+        fprintf(out, "\n");
+        return rc;
+    }
+    if (_IOC_TYPE(req) != 'F') return rc;
+    unsigned nr = _IOC_NR(req);
+    if (nr == 0x2a && arg) {
+        nv_rm_control_t *c = arg;
+        fprintf(out, "CTRL 0x%08x sz 0x%x rc %d st 0x%x :", c->cmd, c->paramsSize, rc, c->status);
+        dump((const uint8_t *)(uintptr_t)c->params, c->paramsSize);
+    } else if (nr == 0x2b && arg) {
+        nv_rm_alloc_t *a = arg;
+        fprintf(out, "ALLOC 0x%x sz 0x%x rc %d st 0x%x :", a->hClass, a->paramsSize, rc, a->status);
+        dump((const uint8_t *)(uintptr_t)a->pAllocParms, a->paramsSize);
+    } else {
+        fprintf(out, "ESC 0x%02x sz 0x%x rc %d :", nr, (unsigned)_IOC_SIZE(req), rc);
+        dump(arg, _IOC_SIZE(req));
+    }
+    fprintf(out, "\n");
+    return rc;
+}

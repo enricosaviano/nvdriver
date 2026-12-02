@@ -658,7 +658,11 @@ impl Backend for KernelUvmBackend {
         uuid: &[u8; 16],
         _rm: &RmUserObject,
     ) -> Result<Result<GpuProperties, NvStatus>, Unavailable> {
-        let minor = unsafe { rmapi_node::lookup_gpu_by_uuid(uuid) }.map_or(0, |(m, _)| m);
+        let found = unsafe { rmapi_node::lookup_gpu_by_uuid(uuid) };
+        let minor = found.map_or(0, |(m, _)| m);
+        if found.is_some_and(|(_, gpu_id)| unsafe { rmapi_node::gpu_is_gp104(gpu_id) }) {
+            return Ok(Ok(GpuProperties::pascal(minor, *uuid)));
+        }
         Ok(Ok(GpuProperties::volta(minor, *uuid)))
     }
 

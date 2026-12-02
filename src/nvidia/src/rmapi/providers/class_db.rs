@@ -121,11 +121,51 @@ pub fn records(stage: Stage) -> impl Iterator<Item = (u32, u32)> {
     })
 }
 
-/// Architecture-aware class database records (Maxwell, Pascal, Volta).
+/// Engine descriptor of NVDEC 0 (`ENG_NVDEC(0)`).
+pub const ENGINE_NVDEC: u32 = 0x8f99_e100;
+/// Engine descriptor of NVENC 0 (`ENG_NVENC(0)`); the instance is the low byte.
+pub const ENGINE_NVENC: u32 = 0xe97b_6c00;
+
+/// Whether `arch` is a GP104 (`PMC_BOOT_42` architecture 0x130, implementation 4).
+pub const fn is_gp104(arch: [u32; 3]) -> bool {
+    arch[0] == 0x130 && arch[1] == 4
+}
+
+/// Records the stock PreInit sweep leaves on the P104-100 [O]: the display engines,
+/// NVDEC and both NVENCs are fused off on that board and their records go, and so does
+/// NVA083_GRID_DISPLAYLESS (0xa083). The fuse reads behind the video-engine sweep are not
+/// modelled yet, so a GP104 with live video engines (GTX 1070/1080) would list fewer
+/// classes than its stock driver.
+const fn gp104_swept(class: u32, engine: u32) -> bool {
+    engine == ENGINE_KERNEL_DISPLAY
+        || engine == ENGINE_NVDEC
+        || engine & !0xff == ENGINE_NVENC
+        || class == 0xa083
+}
+
+/// Architecture-aware class database records (Maxwell, Pascal, Volta). A GP104 uses its
+/// own descriptor list (`class_db_gp104`) rather than a mapping of the GV100 one.
 pub fn records_for_arch(arch: [u32; 3], stage: Stage) -> impl Iterator<Item = (u32, u32)> {
-    records(stage).filter_map(move |(class, engine)| {
+    let gp104 = is_gp104(arch);
+    let generic = if gp104 { &[][..] } else { &DESCRIPTORS[..] };
+    let chip = if gp104 {
+        &super::class_db_gp104::DESCRIPTORS[..]
+    } else {
+        &[][..]
+    };
+    let generic = generic.iter().copied().filter(move |(class, engine)| {
+        *class != u32::MAX && *engine != ENGINE_INVALID && !stage.removed(*engine)
+    });
+    let generic = generic.filter_map(move |(class, engine)| {
         map_class_for_arch(arch, class).map(|mapped| (mapped, engine))
-    })
+    });
+    let chip = chip.iter().copied().filter(move |(class, engine)| {
+        *class != u32::MAX
+            && *engine != ENGINE_INVALID
+            && !stage.removed(*engine)
+            && (matches!(stage, Stage::Constructed) || !gp104_swept(*class, *engine))
+    });
+    generic.chain(chip)
 }
 
 /// `gpuGetClassList` `_nv030463rm` with a list buffer and every engine accepted: writes the
@@ -173,6 +213,28 @@ mod tests {
 
     const ABSENT: DisplayFuse = DisplayFuse { jtag: 0xa, fuse: 1 };
     const PRESENT: DisplayFuse = DisplayFuse { jtag: 0xa, fuse: 0 };
+
+    #[test]
+    fn gp104_swept_list_equals_the_stock_p104_list() {
+        // [O] NV0080_CTRL_CMD_GPU_GET_CLASSLIST_V2 of stock 580.178.04 on the P104-100.
+        const STOCK: [u32; 96] = [
+            0xf, 0x906f, 0x90cc, 0x93, 0x83de, 0x90, 0x100, 0x101, 0xb1cc, 0xb2cc, 0x900e, 0x20,
+            0x92, 0x2, 0x80, 0x5, 0x78, 0x7e, 0x79, 0x90ce, 0x76, 0xb1, 0x82, 0x83, 0x81, 0xc2,
+            0x3f, 0x3e, 0x71, 0x0, 0x41, 0x1, 0x4, 0x2081, 0x2082, 0x2080, 0x208f, 0x30f1, 0xdb,
+            0x402c, 0x9010, 0xa0bc, 0xa0bd, 0x50, 0x90cd, 0xc1, 0xe0, 0xfe, 0x90e8, 0xda, 0xb297,
+            0x91, 0x83df, 0xc574, 0x90e0, 0x9067, 0x902d, 0x90f1, 0x844c, 0x9072, 0x90ec, 0x907f,
+            0x90e1, 0x90e7, 0x90e6, 0x9074, 0x9096, 0xa0e1, 0xa0e0, 0xc0e1, 0xc076, 0x85b6, 0xa06c,
+            0xa080, 0xa140, 0xb069, 0xb6b9, 0x60, 0x40, 0x70, 0x7d, 0x5080, 0x50a0, 0x503b, 0x503c,
+            0x95a1, 0xa081, 0xa082, 0xa084, 0xc197, 0xc06f, 0xc1c0, 0xc0b5, 0xc1b5, 0xc572, 0xde,
+        ];
+        let mut list = [0u8; 800];
+        let count =
+            class_list_for_arch([0x130, 4, 0xa1], Stage::Swept(ABSENT), 200, &mut list).unwrap();
+        let got: Vec<u32> = (0..count as usize)
+            .map(|i| u32::from_le_bytes(list[4 * i..4 * i + 4].try_into().unwrap()))
+            .collect();
+        assert_eq!(got, STOCK);
+    }
 
     #[test]
     fn database_sizes_of_a_gv100() {

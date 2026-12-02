@@ -352,6 +352,20 @@ impl SystemView for GpuTable {
     fn fabric(&self) -> [bool; 3] {
         self.props.fabric
     }
+    fn loopback_p2p_caps(&self, gpu_id: u32) -> u32 {
+        let gp104 = self
+            .gpus
+            .iter()
+            .flatten()
+            .find(|g| g.card.gpu_id == gpu_id)
+            .and_then(|g| g.facts.as_ref())
+            .is_some_and(|facts| facts.is_gp104());
+        if gp104 {
+            0
+        } else {
+            0x67
+        }
+    }
     fn pci_info(&self, gpu_id: u32) -> Option<(u32, u16, u16)> {
         self.gpus
             .iter()

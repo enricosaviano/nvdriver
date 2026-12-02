@@ -88,6 +88,9 @@ pub struct GpuProperties {
     pub plc_supported: bool,
     /// Page sizes of the MMU mode (`hal->page_sizes()`), as a mask.
     pub page_sizes: u64,
+    /// `parent->scoped_atomics_supported`: true from Volta on (`uvm_volta.c`), false on
+    /// Pascal (`uvm_pascal.c`), where the system-wide atomics ioctls do their work.
+    pub scoped_atomics_supported: bool,
 }
 
 impl GpuProperties {
@@ -103,7 +106,16 @@ impl GpuProperties {
             max_channel_va: 1 << 40,
             plc_supported: false,
             page_sizes: 0x1000 | 0x1_0000 | 0x20_0000,
+            scoped_atomics_supported: true,
         }
+    }
+
+    /// A Pascal GP10x GPU (`uvm_pascal.c`): the Volta MMU layout (`uvm_pascal_mmu.c` is
+    /// shared) without scoped atomics.
+    pub const fn pascal(id: u8, uuid: [u8; 16]) -> Self {
+        let mut props = Self::volta(id, uuid);
+        props.scoped_atomics_supported = false;
+        props
     }
 }
 
@@ -2616,11 +2628,12 @@ impl<const R: usize, const C: usize> VaSpace<R, C> {
                 }
             }
             ioctl::UVM_ENABLE_SYSTEM_WIDE_ATOMICS | ioctl::UVM_DISABLE_SYSTEM_WIDE_ATOMICS => {
-                // uvm_policy.c:963: Volta+ sets scoped_atomics_supported = true -> NOT_SUPPORTED.
-                if self.gpu_by_uuid(&uuid(block, 0)).is_none() {
-                    status::INVALID_DEVICE
-                } else {
-                    status::NOT_SUPPORTED
+                // uvm_policy.c:963: Volta+ sets scoped_atomics_supported = true -> NOT_SUPPORTED;
+                // on Pascal the per-VA-space system-wide atomics flag is set or cleared.
+                match self.gpu_by_uuid(&uuid(block, 0)) {
+                    None => status::INVALID_DEVICE,
+                    Some(gpu) if gpu.properties.scoped_atomics_supported => status::NOT_SUPPORTED,
+                    Some(_) => status::OK,
                 }
             }
             ioctl::UVM_TOOLS_FLUSH_EVENTS

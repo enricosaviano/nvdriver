@@ -312,6 +312,9 @@ MODULE_PARM_DESC(gsp_abi,
                  "GSP-RM wire protocol ABI for Turing-Blackwell-Rubin (620=620.70.06/620.73.04 MCTP+NVDM default, 580=580.178.04); independent of driver_version");
 
 static char *driver_version = "580.178.04";
+static bool rm_trace;
+module_param(rm_trace, bool, 0644);
+MODULE_PARM_DESC(rm_trace, "Diagnostic: log every successful-transport RM_ALLOC/RM_CONTROL with its status");
 module_param(driver_version, charp, 0444);
 MODULE_PARM_DESC(driver_version,
                  "Reported NVIDIA userspace driver version string for NVML/libcuda matching (default 580.178.04, independent of gsp_abi; set e.g. 620.73.04 on 620 userspace hosts)");
@@ -1564,6 +1567,14 @@ static long nv_rs_rmapi_ioctl(struct file *file, unsigned int command, unsigned 
     if (nv_rs_runtime_engines() && result != 0)
         pr_info_ratelimited("nvidia_rs: rt RM_ESC cmd=0x%x size=0x%x rc=%d\n",
                             request.command, request.size, result);
+    if (rm_trace && result == 0 && request.size >= 0x20) {
+        if (request.command == 0x2b)
+            pr_info("nvidia_rs: rmtrace ALLOC class=0x%x status=0x%x\n", *(u32 *)(top + 12),
+                    request.size >= 0x30 ? *(u32 *)(top + 40) : *(u32 *)(top + 28));
+        else if (request.command == 0x2a)
+            pr_info("nvidia_rs: rmtrace CTRL cmd=0x%x size=0x%x status=0x%x\n", *(u32 *)(top + 8),
+                    *(u32 *)(top + 24), *(u32 *)(top + 28));
+    }
     if (nv_rs_runtime_engines() && result == 0) {
         if (request.command == 0x2b && request.size >= 0x20) {
             u32 hclass = *(u32 *)(top + 12);
