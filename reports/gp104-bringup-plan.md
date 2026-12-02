@@ -201,3 +201,19 @@ The work behind it:
 - `placement::WPR_REQUEST_GP104` (0xa0000). The PMU super surface is the same `_nv052177rm` body as GV100.
 - The ACR level admits GP104 BOOT0.
 - `compose_gv100_into` and `compose_gp104_into` are `#[inline(never)]` to keep the kernel's 1 KiB frame limit.
+
+### 2026-12-02: level 9 in progress (PMU LS RTOS boots on the P104)
+
+`bringup=9` now gets past every refusal:
+- LSFM mask: GP104 path with the PMU as the only listed Falcon and `lsfm::GP104_CHIP`; result `504d0007=0`, every Falcon managed.
+- Loader records come from `wpr_blob::loaders(pack)`.
+- **PMU Load status 0, and the PMU RTOS INIT message arrives with status 0** (`504d0020=0`, `504d0025=0`).
+- The graphics sub-level returns 0.
+
+Open:
+- The bootstrap request for SEC2 (and then FECS/GPCCS) through the PMU command queue fails with provider status 0x40 (`504d0037=0x80000040`) before any command is posted. nvidia_rs never reads the command-queue head 0x10a4a4.
+- Stock, right after acking INIT (0x10a4cc=1 at 9.979 s), posts a series of PMU commands (0x10a4a4 = 1, 2, 3...). It also programs 0x10a534/0x10a53c/0x10a544/0x10a54c/0x10a57c before the Falcon bootstrap requests.
+
+Next:
+1. Add notes inside `pmu_fbq::execute_with_scratch` to find which `INVALID_STATE` branch fires. Candidates: the INIT message's command-memory window or the element count, which GP104's PMU RTOS reports differently.
+2. Decode the stock commands from the reconstructed framebuffer: `trace_vram.py` events between 9.979 s and 10.012 s, command queue surface near 0x1fee48000.

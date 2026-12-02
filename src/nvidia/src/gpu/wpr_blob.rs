@@ -684,6 +684,16 @@ fn gv100_last<'a>(
     )
 }
 
+/// The PMU and SEC2 loader descriptor records of the loaded container's chip
+/// (each container holds only its own chip's records).
+pub fn loaders(pack: &Pack<'_>) -> (u32, u32) {
+    if pack.descriptor(gp104::PMU_LOADER).is_some() {
+        (gp104::PMU_LOADER, gp104::SEC2_LOADER)
+    } else {
+        (gv100::PMU_LOADER, gv100::SEC2_LOADER)
+    }
+}
+
 /// Scratch bytes `compose_gp104_into` needs: the decoded netlist, the two
 /// bootloaders and the larger of the PMU and SEC2 loader descriptors.
 pub fn gp104_scratch_bytes(pack: &Pack<'_>) -> Result<usize, Error> {

@@ -119,6 +119,15 @@ pub const GV100_CHIP: Chip = Chip {
     selector_9e8: 0x23,
 };
 
+/// GPU+d00/d04/9e8 for the P104-100 (BOOT0 0x134000a1, chip HAL 0x1f).
+pub const GP104_CHIP: Chip = Chip {
+    architecture_d00: 0x130,
+    implementation_d04: 4,
+    selector_9e8: 0x1f,
+};
+/// The GP104 PMU signature record (`_nv052124rm`, GV100 `_nv052125rm`).
+pub const GP104_PMU_SIGNATURE: u32 = 0x114_b120;
+
 /// Jtag+108 as object creation `_nv006537rm` stores it for chip HAL 0x23.
 pub const GV100_JTAG_108: bool = true;
 /// OBJPMU+435 as the property initializer `_nv005852rm` stores it.

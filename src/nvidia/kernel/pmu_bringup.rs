@@ -1681,7 +1681,7 @@ fn image_words(prepared: &Prepared<'_>) -> Option<(pmu_level::BootWords, u32)> {
     let boot = pmu_level::pmu_boot_words(prepared.pack, scratch, workspace)?;
     let record = loader_record(
         prepared.pack,
-        wpr_blob::gv100::SEC2_LOADER,
+        wpr_blob::loaders(prepared.pack).1,
         scratch,
         workspace,
     )?;

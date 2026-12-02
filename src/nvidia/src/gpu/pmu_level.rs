@@ -573,7 +573,7 @@ pub fn pmu_boot_words(
     scratch: &mut [u8],
     workspace: &mut Workspace,
 ) -> Option<BootWords> {
-    let record = pack.descriptor(wpr_blob::gv100::PMU_LOADER)?;
+    let record = pack.descriptor(wpr_blob::loaders(pack).0)?;
     let bytes = record.header.decoded_size as usize;
     let output = scratch.get_mut(..bytes)?;
     firmware_unpack::unpack(

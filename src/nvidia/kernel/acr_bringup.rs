@@ -146,6 +146,8 @@ const NOTE_FLUSH_PAGE: u32 = 0x4143_0071;
 const NOTE_CLEANUP: u32 = 0x4143_0072;
 /// A service a core routine asked for that this level does not provide.
 const NOTE_SERVICE: u32 = 0x4143_0080;
+/// Why the OBJLSFM+198 mask for level 9 could not be computed (`nvdec_bringup::refusal` code).
+const NOTE_LSFM_ERROR: u32 = 0x4143_0090;
 /// SEC2 after a load that did not return 0 and did not leave it halted: bit 0
 /// the stop (`acr_load::stop_sec2`) completed, bit 1 PMC enable changed, bit 2
 /// SEC2 reads as disabled or halted afterwards. 7 or 5 confirms the stop.
@@ -1605,7 +1607,13 @@ pub(crate) fn run(
     };
     // Only a level above reads the mask; level 8 makes no access for it.
     let lsfm_198 = match &while_loaded {
-        Some(_) => nvdec_bringup::lsfm_mask(guard, &notes, &software, &mask_values, pack).ok(),
+        Some(_) => match nvdec_bringup::lsfm_mask(guard, &notes, &software, &mask_values, pack) {
+            Ok(mask) => Some(mask),
+            Err(code) => {
+                notes.note(NOTE_LSFM_ERROR, code);
+                None
+            }
+        },
         None => None,
     };
     let command = guard.read(PCI_COMMAND)?;

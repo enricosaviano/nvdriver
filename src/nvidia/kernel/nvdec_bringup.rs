@@ -591,6 +591,45 @@ fn lsfm_nvdec(
     };
     // Whether it goes on to the HS ACR preparation does not change the mask.
     lsfm::acr_pre_init_locked(&mut acr, Some(&pmu)).map_err(core)?;
+    if pack
+        .descriptor(nv_rs_core::gpu::wpr_blob::gp104::NETLIST)
+        .is_some()
+    {
+        // GP104 registers no NVDEC LS Falcon ([O] the stock WPR lists GPCCS,
+        // FECS, PMU, SEC2); the PMU is the only listed client here.
+        let mut falcons = [listed_falcon(
+            pack,
+            lsfm::GP104_PMU_SIGNATURE,
+            lsfm::ENGINE_PMU,
+            pmu_start.falcon_650,
+            instance_first,
+        )?];
+        let mut clients = lsfm::Clients {
+            count: 0,
+            falcons: core::array::from_fn(|_| black_box(0)),
+            ids: core::array::from_fn(|_| black_box(0)),
+        };
+        let status = lsfm::init_locked(
+            &mut io,
+            &mut manager,
+            lsfm::InitInputs {
+                acr: Some(acr),
+                sec2_513: Some(lsfm::GV100_SEC2_513),
+                gpu_4de4: fuse.gpu_4de4,
+            },
+            &mut falcons,
+            &[0],
+            0,
+            &mut clients,
+        )
+        .map_err(core)?;
+        if status != NvStatus::OK {
+            return Err(refusal(LSFM_INIT, status.0));
+        }
+        notes.note(NOTE_LSFM_MASK, manager.mask);
+        notes.note(NOTE_LSFM_CLIENTS, u32::from(manager.clients));
+        return Ok((true, manager.mask));
+    }
     let mut falcons = [
         listed_falcon(
             pack,
