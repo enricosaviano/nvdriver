@@ -82,6 +82,8 @@ const NOTE_BLOCK: u32 = 0x4231_0005;
 const NOTE_BIND_STATUS: u32 = 0x4231_0006;
 /// Address of the proof's mapping in the space, in 4 KiB pages.
 const NOTE_MAP: u32 = 0x4231_0007;
+/// Diagnostic: why the runtime hold returned before `activate_runtime`.
+const NOTE_HOLD: u32 = 0x4231_00f0;
 /// Words read back: written through BAR1 and read through BAR2; written
 /// through BAR2 and read through BAR1; BAR1 to PRAMIN; PRAMIN to BAR1.
 const NOTE_BAR1_TO_BAR2: u32 = 0x4231_0008;
@@ -675,11 +677,14 @@ pub(crate) fn run_runtime_hold(
     const BAR2_BASE_RUNTIME: u32 = 0x10_0000;
     const IDENTITY_BYTES: u64 = 0x7fe0_0000; // 2 GiB - 2 MiB (4 PDE0s starting at VA 0x20_0000)
     let pci = guard.pci_token();
+    let hold_note = |value: u32| unsafe { nv_rs_bringup_note(pci, NOTE_HOLD, value) };
     let mut aperture = 0u64;
     if unsafe { nv_rs_pci_bar1_bytes(pci, &mut aperture) } != 0 || aperture == 0 {
+        hold_note(1);
         return;
     }
     let Some(pages) = pool(computed) else {
+        hold_note(2);
         return;
     };
     let mut io = Bar1Io {
@@ -694,6 +699,7 @@ pub(crate) fn run_runtime_hold(
     let Some(storage) = Storage::zeroed(core::mem::size_of::<Space>())
         .filter(|storage| storage.aligned_for::<Space>())
     else {
+        hold_note(3);
         return;
     };
     let space = unsafe { &mut *storage.pointer.cast::<Space>().as_ptr() };
@@ -703,11 +709,22 @@ pub(crate) fn run_runtime_hold(
         mailbox: bar1_setup::mailbox_reserved(false, false, 0),
     });
     if inputs.is_err() {
+        hold_note(4);
         return;
     }
-    let mapped_va = if space.instance_block_zero(&mut io, plan).is_ok()
-        && space.init(&mut io, plan) == Ok(NvStatus::OK)
-    {
+    let zeroed = space.instance_block_zero(&mut io, plan);
+    let init = if zeroed.is_ok() { space.init(&mut io, plan) } else { Err(NvStatus(0)) };
+    if zeroed.is_err() || init != Ok(NvStatus::OK) {
+        hold_note(
+            0x100
+                | u32::from(zeroed.is_err()) << 4
+                | match init {
+                    Ok(status) => status.0 << 16,
+                    Err(status) => 0x8000_0000 | status.0 << 16,
+                },
+        );
+    }
+    let mapped_va = if zeroed.is_ok() && init == Ok(NvStatus::OK) {
         let map_bytes = IDENTITY_BYTES.min(aperture / 2);
         let mapped = space
             .map(

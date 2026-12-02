@@ -620,6 +620,13 @@ impl LiveEngine {
         if !self.active || self.pci.is_null() || self.fault_ring.enabled {
             return;
         }
+        // GP104 has no 0x100e38 fault-buffer queue (its replayable buffer is
+        // the PFIFO one at 0x2a70..0x2a80, `_nv040936rm`); the GV100 ring would
+        // read the PRI error word as indices. Not enabled until the Pascal
+        // buffer is implemented.
+        if crate::chip::is_gp104_boot42(self.rd32(0xa00)) {
+            return;
+        }
         let mut phys = 0u64;
         let mut cpu: *mut c_void = core::ptr::null_mut();
         let mut dev: *mut c_void = core::ptr::null_mut();

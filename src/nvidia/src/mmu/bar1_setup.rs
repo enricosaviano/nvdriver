@@ -531,7 +531,10 @@ impl Space {
     fn check_inputs(&self) -> Result<(), NvStatus> {
         let inputs = self.inputs;
         let reserved = if inputs.mailbox { MAILBOX_BYTES } else { 0 };
-        if inputs.aperture & (DIRECTORY - 1) != 0
+        // A BAR1 below one directory entry (512 MiB, e.g. the 256 MiB of a
+        // GP104 P104-100) still takes one sparse directory entry: the entry
+        // count is a ceiling division.
+        if inputs.aperture & (GROUP - 1) != 0
             || inputs.instance_block & (PAGE - 1) != 0
             || inputs.aperture > APERTURE_LIMIT
             || inputs.aperture < reserved + GROUP + PAGE
