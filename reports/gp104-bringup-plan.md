@@ -253,6 +253,12 @@ Known differences still open:
 - No VRAM scrubbing on Pascal.
 - Replayable fault buffer (0x2a70..0x2a80) not programmed.
 
-Next: CUDA parity suite / llama.cpp in the VM, then phase 2 (§6).
+Follow-up the same day (commit `01de961`):
+- Teardown: GP10x runlist 5 is LCE2. The GV100 rule that skips TSG preempt on runlists 1..=5 (video engines) left the CE channel loaded in PBDMA1, so the next process hung on stale GP_GET. Pascal now preempts every runlist except SEC2 (3), as stock does `[O]`.
+- PERF_GET_CAPS = 0 and VIRTUAL_PSTATE_INFO (VPState 2, GPC2CLK 3467 MHz, MCLK 5005 MHz) as stock `[O]`.
+- **`cuda_parity_suite` (sm_61 variant from `tools/vm/gp104/make_suite_sm61.py`): output identical to stock**, including every digest and attribute.
+  - `passed:false` on both drivers comes only from cuBLAS/cuFFT/cuRAND not being loadable in the VM and from WMMA, which sm_61 lacks and which is skipped.
+
+Next: llama.cpp in the VM, then phase 2 (§6).
 
 Testing note: `make modules` must run on the test host after each rsync. A module built on the dev box (another kernel) fails in the VM with "disagrees about version of symbol module_layout".
