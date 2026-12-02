@@ -4628,6 +4628,12 @@ impl<const N: usize, A: RmAlloc> Bound<'_, N, A> {
                 Some(Backing::Virtual { .. }) => return status::INVALID_ARGUMENT,
                 None => return status::INVALID_STATE,
             },
+            // A Maxwell/Pascal channel without client USERD memory: its USERD slot sits in
+            // video memory behind BAR1 ([O] stock on the P104-100 answers 2 for 0xc06f).
+            Kind::Channel => match self.classes.channels.channel_userd(client, handle) {
+                Some(_) => memory::ADDR_SPACE_FBMEM,
+                None => return status::NOT_SUPPORTED,
+            },
             // An object without a GPU behind it.
             Kind::ConfidentialCompute => return status::INVALID_OBJECT,
             _ => return status::NOT_SUPPORTED,

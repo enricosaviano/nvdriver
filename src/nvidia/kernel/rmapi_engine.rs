@@ -1662,7 +1662,14 @@ impl LiveEngine {
     ) {
         self.gpu_id = gpu_id;
         self.pci = pci;
-        self.arch_mode = EngineArchMode::VoltaGv100;
+        // The staged GP104 bring-up reaches this GV100 activation too; its channels use the
+        // Pascal host formats (8-byte runlist entries, USERD GP_PUT without doorbell) and
+        // the GV100-only CE scrubber, IRQ chaining and BAR1 extension stay off.
+        self.arch_mode = if crate::chip::is_gp104_boot42(self.rd32(0xa00)) {
+            EngineArchMode::Pascal(ChipId::Gp104)
+        } else {
+            EngineArchMode::VoltaGv100
+        };
         let mut hw_pce_key = 0u64;
         for i in 0..9u64 {
             hw_pce_key |= u64::from(self.rd32(0x10_4040 + i * 4) & 0xf) << (i * 4);

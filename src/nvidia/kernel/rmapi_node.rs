@@ -686,8 +686,12 @@ pub(crate) unsafe fn activate_runtime(
         }
         let (_, _, video_last) = crate::rmapi_engine::gv100_vram_window(vram_usable);
         if let Some(facts) = node.gpus.facts_mut(gpu_id) {
+            // GP104 channels made without client USERD memory use the internal 512-byte
+            // slot `chid * 0x200` (`rmapi::channel`); the first MiB of VRAM holds those
+            // slots inside the BAR1 identity window and stays out of the RM heap.
+            let base = if facts.is_gp104() { 0x10_0000 } else { 0 };
             facts.video = Some(nv_rs_core::rmapi::memory::VideoRegion {
-                base: 0,
+                base,
                 last: video_last,
             });
             let (order, len) = crate::gr_bringup::sm_order();

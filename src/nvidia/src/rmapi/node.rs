@@ -653,8 +653,16 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
             },
             // Maxwell (`0xb06f`) / Pascal (`0xc06f`) pre-Volta CUDA maps the channel handle
             // directly via NV_ESC_RM_MAP_MEMORY to get its BAR1 USERD doorbell page.
-            Kind::Channel => match self.classes.channels.channel_userd(client, handle) {
-                Some((gpu, userd)) if userd != 0 => memory::Object {
+            // A channel without client USERD memory owns the internal slot `chid * 0x200`,
+            // which is 0 for channel 0.
+            Kind::Channel => match self
+                .classes
+                .channels
+                .channel(client, handle)
+                .filter(|c| c.userd != 0 || c.userd_memory == 0)
+                .map(|c| (c.gpu, c.userd))
+            {
+                Some((gpu, userd)) => memory::Object {
                     client,
                     handle,
                     gpu,

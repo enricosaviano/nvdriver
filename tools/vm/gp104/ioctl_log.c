@@ -65,6 +65,12 @@ int ioctl(int fd, unsigned long req, ...) {
         nv_rm_control_t *c = arg;
         fprintf(out, "CTRL 0x%08x sz 0x%x rc %d st 0x%x :", c->cmd, c->paramsSize, rc, c->status);
         dump((const uint8_t *)(uintptr_t)c->params, c->paramsSize);
+    } else if (nr == 0x2b && arg && _IOC_SIZE(req) == 0x30) {
+        // NVOS64_PARAMETERS: pRightsRequested at +0x18, paramsSize +0x20, flags +0x24, status +0x28.
+        uint32_t *w = arg;
+        uint64_t parms = *(uint64_t *)(w + 4);
+        fprintf(out, "ALLOC 0x%x sz 0x%x rc %d st 0x%x :", w[3], w[8], rc, w[10]);
+        dump((const uint8_t *)(uintptr_t)parms, w[8]);
     } else if (nr == 0x2b && arg) {
         nv_rm_alloc_t *a = arg;
         fprintf(out, "ALLOC 0x%x sz 0x%x rc %d st 0x%x :", a->hClass, a->paramsSize, rc, a->status);
