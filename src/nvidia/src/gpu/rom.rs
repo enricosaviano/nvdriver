@@ -19,10 +19,12 @@ impl PromSelection {
         implementation: u32,
         runtime: RuntimeVariant,
     ) -> Result<Self, NvStatus> {
-        if architecture != 0x14 || implementation != 0 || runtime != RuntimeVariant::PfMonolithic {
+        let chip = (architecture, implementation);
+        if (chip != (0x14, 0) && chip != (0x13, 4)) || runtime != RuntimeVariant::PfMonolithic {
             return Err(NvStatus::NOT_SUPPORTED);
         }
-        // _nv006045rm chipHal35 +198 selects _nv057325rm (true).
+        // _nv006045rm chipHal35 +198 selects _nv057325rm (true); chipHal 0x1f
+        // (GP104) selects the same function (emulated NVOC table).
         // _nv059975rm VBIOS +158 supplies the acquisition capacity.
         Ok(Self {
             max_bytes: GV100_MAX_BYTES,

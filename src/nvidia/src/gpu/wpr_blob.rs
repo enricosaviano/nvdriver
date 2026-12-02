@@ -365,6 +365,34 @@ pub mod gv100 {
     pub const NETLIST_SLOT: u32 = 3;
 }
 
+/// Descriptor addresses of the GP104 records (chipHAL 0x1f), the records the
+/// GP104 getters in the same NVOC slots return (tools/extract_gp104_firmware.py,
+/// reports/gp104-firmware-pack.json). Values not listed are as on GV100.
+pub mod gp104 {
+    /// Graphics+12b8 `_nv032828rm` (GV100 `_nv032830rm`); manager660 slot 3.
+    pub const NETLIST: u32 = 0x11484f8;
+    pub const FECS_BOOTLOADER: u32 = 0x11492f0;
+    pub const FECS_METADATA: u32 = 0x11493f8;
+    pub const FECS_SIGNATURE: u32 = 0x1148cc0;
+    pub const GPCCS_BOOTLOADER: u32 = 0x114a478;
+    pub const GPCCS_METADATA: u32 = 0x114a568;
+    pub const GPCCS_SIGNATURE: u32 = 0x1149e60;
+    pub const NVDEC_IMAGE: u32 = 0x1147160;
+    pub const NVDEC_SEGMENTS: u32 = 0x1147130;
+    pub const NVDEC_SIGNATURE: u32 = 0x11475e0;
+    /// PMU LS bundle 0x1143768 (`_nv052098rm`): tag 0x23 image, tag 0x12 loader.
+    pub const PMU_IMAGE: u32 = 0x114f698;
+    pub const PMU_LOADER: u32 = 0x114f680;
+    pub const PMU_SIGNATURE: u32 = 0x114b120;
+    /// SEC2 LS bundle 0x11404c8 (`_nv055720rm`): tags 0x23, 0x12, 0x27.
+    pub const SEC2_IMAGE: u32 = 0x1153af0;
+    pub const SEC2_LOADER: u32 = 0x1153b08;
+    pub const SEC2_SIGNATURE: u32 = 0x1153b20;
+    /// The GP104 netlist sits in the same manager660 slot as GV100's
+    /// (`_nv033300rm` slot 3 calls Graphics+12b8).
+    pub const NETLIST_SLOT: u32 = 3;
+}
+
 /// Values the build takes from the device and its environment on a GV100.
 ///
 /// The SEC2 record getter `_nv055780rm` also asks the GPU+0x20c8 object's

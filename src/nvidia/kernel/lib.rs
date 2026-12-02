@@ -3,6 +3,7 @@
 mod adapter_start;
 #[allow(dead_code)]
 mod bar2_tables;
+mod chip;
 #[allow(dead_code)]
 mod clock;
 #[allow(dead_code)]

@@ -349,6 +349,8 @@ struct GrIo<'a> {
     /// Set: writes are counted and not made.
     dry: bool,
     observed: Observed,
+    /// GPU+740/748/750 table functions of this chip.
+    tables: clock_gating::Tables,
 }
 
 impl GrIo<'_> {
@@ -557,6 +559,9 @@ impl gr_unload::UnloadIo for GrIo<'_> {
 }
 
 impl clock_gating::Services for GrIo<'_> {
+    fn tables(&self) -> clock_gating::Tables {
+        self.tables
+    }
     fn feature_state(&mut self, feature: u32, descriptor: u32) -> Result<u32, NvStatus> {
         providers::feature_state(
             &mut self.notes,
@@ -711,7 +716,11 @@ fn non_ctx_load<'a>(
         }
         Err(firmware_pack::Error::Format(_)) => return Err(REFUSAL_FIRMWARE),
     };
-    let record = pack.descriptor(NETLIST).ok_or(REFUSAL_NETLIST)?;
+    // Each container carries only its chip's netlist (GV100 or GP104).
+    let record = pack
+        .descriptor(NETLIST)
+        .or_else(|| pack.descriptor(nv_rs_core::gpu::wpr_blob::gp104::NETLIST))
+        .ok_or(REFUSAL_NETLIST)?;
     let bytes = record.header.decoded_size as usize;
     let output = netlist.get_mut(..bytes).ok_or(REFUSAL_NETLIST)?;
     firmware_unpack::unpack(
@@ -851,7 +860,9 @@ impl GrReloadState<'_> {
             }
         }
         let pci = registers.pci_token();
+        let gr_tables = crate::chip::clock_tables(registers);
         let mut gr_io = GrIo {
+            tables: gr_tables,
             registers,
             notes: Notes(pci),
             records: self.records,
@@ -1082,7 +1093,9 @@ fn level_body(
     for (index, address) in level.buffers.iter().enumerate() {
         notes.note(NOTE_BUFFER + index as u32, (address >> 12) as u32);
     }
+    let gr_tables = crate::chip::clock_tables(guard);
     let mut io = GrIo {
+        tables: gr_tables,
         registers: guard,
         notes: Notes(notes.0),
         records,

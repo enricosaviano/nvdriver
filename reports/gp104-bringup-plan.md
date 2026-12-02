@@ -166,3 +166,15 @@ Run: `tools/vm/gp104/run_level.sh <level>` on the test host, with `legacy_staged
 Caveat: `nvocdump` misses some NVOC init functions, for example `_nv005936rm` (MemorySystem). Its halspec read pattern escaped the scan heuristic. Check the owning init with `nvoc <init> <chip>` directly before relying on `hal-delta-repo-functions.json`.
 
 Tooling added 2026-12-02: `tools/vm/gp104/rust_trace.sh <level> <tag>` mmiotraces nvidia_rs in the VM. `tools/vm/gp104/mmio_diff.py <stock> <rust> <lo> <hi>` diffs BAR0 writes in a register range against `target/gp104/mmiotrace-stock-init.txt`. The remaining 0xbad reads at L6 (0x26e0, 0x26ec, 0x5a12c) come from the GV100 diagnostic readback list only.
+
+### 2026-12-02: level 7 completes in the VM
+
+- L7 GR InitLocked/StateLoad/StateUnload reaches stage `0x70000` with status 0. TPCs per GPC are read as 4,4,4,3 (15 SMs, as nvidia-smi reports).
+  - GP104 netlist: `wpr_blob::gp104::NETLIST = 0x11484f8`, manager660 slot 3 (`_nv033300rm` → Graphics+12b8 `_nv032828rm`).
+  - PROM selection admits GP104: `_nv006045rm +198` is `_nv057325rm` on both chips.
+  - `kernel/chip.rs` gives GrIo/FifoIo the GP104 clock-gating tables.
+- GR writes compared with stock (`mmio_diff.py 0x400000 0x420000`):
+  - Every register both drivers write ends with the same value, except 0x404170, 0x404488/0x40448c (gr_golden), 0x418828 and 0x419cc0.
+  - nvidia_rs alone writes 0x4188a4, 0x418990/0x418994, 0x419b54 and 0x419e20, which are GV100 GR HAL bodies.
+  - Stock makes about 3.7k more GR accesses: the netlist bundle loads, the FECS/GPCCS boot and the golden context. This repo does those at levels 8-9.
+- Next: work through the 32 GR HAL deltas (`hal-delta-repo-functions.json`, init `_nv005883rm`) against these divergences, then levels 8 (ACR on SEC2) and 9 (LS PMU/SEC2/FECS/GPCCS + golden context).
