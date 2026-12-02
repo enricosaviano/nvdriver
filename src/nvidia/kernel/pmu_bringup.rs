@@ -68,8 +68,8 @@ use nv_rs_core::{
         firmware_pack::Pack,
         firmware_unpack::{self, Workspace},
         gr_fecs_start as fecs, gr_level, intr_table, level_guard, nvdec_hs_inputs as constructed,
-        nvdec_hs_run as flcn, pmgr_i2c, pmu_bar2, pmu_events, pmu_fbq, pmu_irq_service, pmu_level,
-        pmu_ls_start, pmu_pmgr, pmu_surface_size, pmu_unload, pmu_volt,
+        nvdec_hs_run as flcn, perf_profile, pmgr_i2c, pmu_bar2, pmu_events, pmu_fbq,
+        pmu_irq_service, pmu_level, pmu_ls_start, pmu_pmgr, pmu_surface_size, pmu_unload, pmu_volt,
         registers::RegisterIo,
         wpr_blob,
     },
@@ -98,6 +98,15 @@ unsafe extern "C" {
         func: *mut u8,
     ) -> bool;
     fn nv_rs_p0_boost_log(gpc_from_khz: u32, gpc_to_khz: u32, xbar_to_khz: u32);
+    fn nv_rs_gp104_perf() -> u32;
+    fn nv_rs_perf_profile_log(
+        index: u32,
+        unit_func: u32,
+        status: u32,
+        detail: u32,
+        m0: u32,
+        m1: u32,
+    );
     fn nv_rs_volt_scale_log(
         gpu_id: u32,
         load_st: u32,
@@ -2038,6 +2047,106 @@ struct Start<'a, 'b> {
     ran: bool,
 }
 
+/// GP104: replay the recorded stock perf-state load (`perf_profile`, the 'PERF' record
+/// of gp104.fw) with the PMU running, so the board leaves its VBIOS boot clocks the way
+/// the original leaves them (P0: MCLK 5005 MHz, GPC2CLK from the PMU's perf change).
+/// Each op runs in recorded order; the PMU's status for every command is logged when it
+/// is not OK (all of them with `gp104_perf=2`). A transport failure stops the replay.
+#[cfg(not(nv_rs_edu_guest))]
+#[inline(never)]
+fn runtime_gp104_perf(io: &mut PmuIo<'_, '_>, firmware: &LoadedPack) {
+    let mode = unsafe { nv_rs_gp104_perf() };
+    if mode == 0 {
+        return;
+    }
+    let Ok(pack) = firmware.pack() else {
+        return;
+    };
+    let Some(record) = pack.descriptor(perf_profile::PACK_DESCRIPTOR) else {
+        unsafe { nv_rs_perf_profile_log(u32::MAX, 0, 0xdead, 0, 0, 0) };
+        return;
+    };
+    let profile = match perf_profile::Profile::parse(record.stored) {
+        Ok(profile) => profile,
+        Err(_) => {
+            unsafe { nv_rs_perf_profile_log(u32::MAX, 0, 0xbad, 0, 0, 0) };
+            return;
+        }
+    };
+    let mut buffer = crate::kernel_vec::KernelVec::<u8>::new();
+    for _ in 0..perf_profile::MAX_REQUEST {
+        if buffer.push(0).is_none() {
+            return;
+        }
+    }
+    let saved_budget = *field!(io, budget);
+    *field!(io, budget) = None;
+    let (mut commands, mut failed, mut last) = (0u32, 0u32, 0u32);
+    for (index, op) in profile.ops().enumerate() {
+        match op {
+            perf_profile::Op::Surface { offset, bytes } => {
+                let _ = io
+                    .surface_at(offset, bytes.len())
+                    .and_then(|at| io.bar2_bytes(at, bytes.len(), |i| black_box(bytes[i])));
+            }
+            perf_profile::Op::Write { offset, value } => {
+                let _ = io.registers.write32(offset, value);
+            }
+            perf_profile::Op::Command {
+                queue,
+                scratch,
+                request,
+            } => {
+                let request_buffer = &mut buffer.as_mut_slice()[..request.len()];
+                for (to, from) in request_buffer.iter_mut().zip(request) {
+                    *to = black_box(*from);
+                }
+                let queue = if queue == 0 {
+                    pmu_fbq::Queue::High
+                } else {
+                    pmu_fbq::Queue::Low
+                };
+                let result = {
+                    let transport = field!(io, transport);
+                    transport.execute_raw(io, queue, request_buffer, scratch as usize)
+                };
+                commands += 1;
+                let unit_func = u32::from(request[1]) << 8 | u32::from(request[2]);
+                let (status, stop) = match result {
+                    Ok(status) => (status.0, false),
+                    Err(status) => (0x8000_0000 | status.0, true),
+                };
+                last = status;
+                if status != 0 {
+                    failed += 1;
+                }
+                if status != 0 || mode >= 2 {
+                    let reply = u32::from(request_buffer[5]) << 8 | u32::from(request_buffer[4]);
+                    let message = field!(io, transport).last_message();
+                    let word = |at: usize| {
+                        u32::from_le_bytes([
+                            message[at],
+                            message[at + 1],
+                            message[at + 2],
+                            message[at + 3],
+                        ])
+                    };
+                    let (m0, m1) = (word(0x14), word(0x18));
+                    unsafe {
+                        nv_rs_perf_profile_log(index as u32, unit_func, status, reply, m0, m1)
+                    };
+                }
+                if stop {
+                    break;
+                }
+            }
+        }
+    }
+    *field!(io, budget) = saved_budget;
+    buffer.clear_and_free();
+    unsafe { nv_rs_perf_profile_log(u32::MAX, commands, last, failed, 0, 0) };
+}
+
 #[cfg(not(nv_rs_edu_guest))]
 const NVENC_UCODE_DESC: u32 = 0x114_acd0;
 #[cfg(not(nv_rs_edu_guest))]
@@ -2536,6 +2645,11 @@ impl gr_bringup::WhileLoaded for Start<'_, '_> {
                                         io.parts.computed.usable,
                                     );
                                     nvlink_ready = runtime_nvlink_boot(io.registers, firmware);
+                                }
+                                if crate::chip::is_gp104(io.registers) {
+                                    if let Some(firmware) = self.firmware {
+                                        runtime_gp104_perf(&mut io, firmware);
+                                    }
                                 }
                                 let main_ctx_size = u64::from(field!(io, sizes).sizes[0]);
                                 let plan = io.parts.plan;

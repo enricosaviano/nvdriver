@@ -147,6 +147,19 @@ static unsigned int vram_limit_mb = 0;
 module_param(vram_limit_mb, uint, 0444);
 MODULE_PARM_DESC(vram_limit_mb, "Opt-in downward VRAM ceiling in MiB (0=full detected hardware VRAM; clamps unlocked CMP/bad-upper-HBM boards safely, #174)");
 u32 nv_rs_vram_limit_mb(void) { return vram_limit_mb; }
+static unsigned int gp104_perf = 1;
+module_param(gp104_perf, uint, 0444);
+MODULE_PARM_DESC(gp104_perf, "GP104: replay the recorded stock PMU perf-state load (gp104.fw PERF record) to leave boot clocks (0=off, 1=on, 2=on + log every command)");
+u32 nv_rs_gp104_perf(void) { return gp104_perf; }
+void nv_rs_perf_profile_log(u32 index, u32 unit_func, u32 status, u32 detail, u32 m0, u32 m1)
+{
+    if (index == 0xffffffffu)
+        pr_info("nvidia_rs: GP104 perf profile: done, %u commands, %u failed, last status %#x\n",
+                unit_func, detail, status);
+    else
+        pr_info("nvidia_rs: GP104 perf profile: op %u unit/func %#x status %#x (%#x) msg %08x %08x\n",
+                index, unit_func, status, detail, m0, m1);
+}
 void nv_rs_p0_boost_log(u32 gpc_from_khz, u32 gpc_to_khz, u32 xbar_to_khz)
 {
     pr_info("nvidia_rs: GV100 P0 boost active: GPC %u.%u -> %u.%u MHz, XBAR %u.%u MHz\n",

@@ -118,6 +118,7 @@ pub mod nvlink_telemetry;
 pub mod nvls_multicast;
 pub mod ofa_nvjpg;
 pub mod pcie_bif;
+pub mod perf_profile;
 pub mod pf;
 pub mod pf_construct;
 pub mod pmgr_i2c;

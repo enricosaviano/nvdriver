@@ -628,6 +628,11 @@ impl Transport {
         }
     }
 
+    /// The last message taken from the message queue (reply or event), as stored.
+    pub fn last_message(&self) -> &[u8] {
+        &self.message
+    }
+
     /// _nv052461rm: one synchronous request on the low-priority queue.  The
     /// reply overwrites `request`.
     pub fn execute<S: Io>(&mut self, io: &mut S, request: &mut [u8]) -> Result<NvStatus, NvStatus> {
@@ -653,6 +658,32 @@ impl Transport {
         request: &mut [u8],
         scratch_bytes: usize,
     ) -> Result<NvStatus, NvStatus> {
+        self.post(io, queue, request, scratch_bytes, false)
+    }
+
+    /// A recorded request posted as the original posted it (`perf_profile`): the
+    /// request's flags byte (bits 1:0 = 2 or 3 on the perf-change and LPWR commands)
+    /// goes into the element unchanged instead of being refused, and a non-OK status
+    /// from the PMU is returned to the caller without retiring the transport. Only
+    /// the reply's first 0x10 bytes come back for such flags (see `receive`).
+    pub fn execute_raw<S: Io>(
+        &mut self,
+        io: &mut S,
+        queue: Queue,
+        request: &mut [u8],
+        scratch_bytes: usize,
+    ) -> Result<NvStatus, NvStatus> {
+        self.post(io, queue, request, scratch_bytes, true)
+    }
+
+    fn post<S: Io>(
+        &mut self,
+        io: &mut S,
+        queue: Queue,
+        request: &mut [u8],
+        scratch_bytes: usize,
+        raw: bool,
+    ) -> Result<NvStatus, NvStatus> {
         if self.failed {
             return Err(self.fail_at(7));
         }
@@ -668,6 +699,7 @@ impl Transport {
         request[0xc..0x10].fill(0);
         request[4] = STATUS_PRESET;
         match request[0] & 3 {
+            _ if raw => {}
             0 => {}
             1 => return Ok(NO_CALLBACK),
             _ => return Err(NOT_SUPPORTED),
@@ -716,7 +748,9 @@ impl Transport {
         let status = waited?;
         if status != NvStatus::OK {
             // The original cancels the sequence and keeps the PMU's memory.
-            self.failed = true;
+            if !raw || status == TIMEOUT {
+                self.failed = true;
+            }
             return Ok(status);
         }
         Ok(match firmware_status(request[5]) {
