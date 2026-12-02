@@ -1311,12 +1311,18 @@ impl LiveEngine {
         );
         self.pramin_write32(inst + 0x84, 0x2040_0000);
         self.pramin_write32(inst + 0x94, 0x3000_0001);
-        self.pramin_write32(inst + 0xac, 0x0002_0000);
+        let gp10x = self.arch_mode.is_pascal();
+        if gp10x {
+            // GP10x FORMATS (`_nv028000rm`); no TARGET CE-valid word (see fifo::initialize_ramfc).
+            self.pramin_write32(inst + 0x9c, 0x100);
+        } else {
+            self.pramin_write32(inst + 0xac, 0x0002_0000);
+        }
         // UVM channels are privileged (CE physical vidmem writes + MEM_OP TLB invalidates):
         // RAMFC 0xe4 = 0x20 (HCE_CTRL_PRIV) and 0xf4 = 0x1120 (bit 8 = flag_3f9 / PRIV).
         self.pramin_write32(inst + 0xe4, 0x20);
         self.pramin_write32(inst + 0xe8, hw_chid);
-        self.pramin_write32(inst + 0xf4, 0x1120);
+        self.pramin_write32(inst + 0xf4, if gp10x { 0x100 } else { 0x1120 });
         self.pramin_write32(inst + 0xf8, 0x1000_3080);
         self.pramin_write32(inst + 0xfc, 0);
         self.pramin_write32(inst + 0x218, 0);
@@ -1677,6 +1683,13 @@ impl LiveEngine {
         self.ce_pce2lce_key = hw_pce_key;
         self.reset_mig_and_pmu_defaults(false);
         self.bar1_identity_base = bar1_base;
+        if self.arch_mode.is_pascal() && bar1_base != 0 {
+            // NV_PFIFO_BAR1_BASE: Host reads a GP10x channel's USERD at BAR1 VA
+            // `(this << 12) + chid * 0x200`. Internal USERD slots live at VRAM
+            // `chid * 0x200`, which the BAR1 identity map puts at `bar1_base`; stock
+            // points it at its own USERD window the same way (0x1000fdf0 [O]).
+            self.wr32(0x2254, 0x1000_0000 | (bar1_base >> 12) as u32);
+        }
         let (vram_cursor, vram_floor, _) = gv100_vram_window(vram_usable);
         self.vram_cursor = vram_cursor;
         self.vram_floor = vram_floor;
@@ -3264,6 +3277,7 @@ impl Engine for LiveEngine {
             flag_3f9: false,
             engine_mode_84c: Some(2),
             subdevice: 0,
+            gp10x: self.arch_mode.is_pascal(),
         }
     }
 
@@ -4828,6 +4842,7 @@ impl Engine for LiveEnginePool {
                 flag_3f9: false,
                 engine_mode_84c: Some(2),
                 subdevice: 0,
+                gp10x: false,
             },
         }
     }

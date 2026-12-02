@@ -194,6 +194,8 @@ pub struct RamfcPolicy {
     pub engine_mode_84c: Option<u32>,
     /// GPU+0xcb0: subdevice instance, selects the RAMFC SUBDEVICE mask bit.
     pub subdevice: u8,
+    /// GP10x (Pascal) RAMFC layout, see `RamfcParameters::gp10x`.
+    pub gp10x: bool,
 }
 
 /// What the graphics side is asked for when a 0xc3c0 object is allocated.
@@ -630,6 +632,7 @@ impl Engine for NoEngine {
             flag_3f9: false,
             engine_mode_84c: None,
             subdevice: 0,
+            gp10x: false,
         }
     }
     fn timestamp(&mut self, _: u32) -> [u32; 2] {
@@ -1849,7 +1852,12 @@ impl<A: RmAlloc> Table<A> {
             privileged: physical.privileged,
             flag_3f9: policy.flag_3f9 || physical.privileged,
             engine_mode_84c: policy.engine_mode_84c,
-            method_buffer: Some(group.method_buffers[usize::from(physical.runqueue)]),
+            method_buffer: if policy.gp10x {
+                None
+            } else {
+                Some(group.method_buffers[usize::from(physical.runqueue)])
+            },
+            gp10x: policy.gp10x,
         };
         let result = engine.instance_begin(gpu, instance, Phase::Ramfc);
         if result != status::OK {

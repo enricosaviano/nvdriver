@@ -36,6 +36,10 @@ pub struct RamfcParameters {
     /// descriptor table. A CPU pointer or arbitrary physical/DMA address is not
     /// an interchangeable value. None preserves existing220/224 words.
     pub method_buffer: Option<u64>,
+    /// GP10x (Pascal) RAMFC: the HAL adds FORMATS (0x9c) = 0x100 (`_nv028000rm`) and has no
+    /// Volta CONFIG bit 12 / TARGET CE-valid words; HCE_CTRL 0x20 and CONFIG 0x100 are what
+    /// the stock P104-100 writes for every channel (mmiotrace-stock-cuda).
+    pub gp10x: bool,
 }
 /// Narrow required software-timeslice registration, engine metadata lookup and
 /// actual system-memory publication flush used by028300. No whole constructor
@@ -106,6 +110,9 @@ pub fn initialize_ramfc(
         ((p.gpfifo_va >> 32) as u32 & 0xff) | (p.gpfifo_entries.trailing_zeros() << 16),
     );
     put(memory, 0x10, 0xface);
+    if p.gp10x {
+        put(memory, 0x9c, 0x100);
+    }
     put(memory, 0x84, 0x20400000);
     let mask = if p.device_mask == 0 {
         1u32 << p.default_device
@@ -141,9 +148,20 @@ pub fn initialize_ramfc(
                 0
             },
     );
+    if p.gp10x {
+        put(memory, 0xe4, 0x20);
+        put(memory, 0xf4, 0x100);
+    }
     let status = service(services.resolve_copy_engine_runlist())?;
     if status != NvStatus::OK {
         return Err(Error::Executed(status));
+    }
+    if p.gp10x {
+        let flush_status = service(services.flush_system_memory(memory))?;
+        return Ok(RamfcCompletion {
+            timeslice_status,
+            flush_status,
+        });
     }
     //Original028292 creation=true skips preempt/FBflush before setting CE valid.
     put(memory, 0xac, get(memory, 0xac) | 0x20000);
@@ -312,6 +330,54 @@ mod tests {
         })
     }
     #[test]
+    fn gp10x_ramfc_words_match_the_stock_p104_trace() {
+        // [O] mmiotrace-stock-cuda: first CUDA channel's RAMFC on the P104-100 (non-zero words).
+        let mut memory = [0xa5; 4096];
+        let p = RamfcParameters {
+            gpfifo_va: 0x1_0006_4000,
+            gpfifo_entries: 0x1000,
+            channel_id: 0,
+            veid: 0,
+            device_mask: 0,
+            default_device: 0,
+            acquire_timeout_ms: 0,
+            acquire_timeout_enabled: false,
+            privileged: false,
+            flag_3f9: false,
+            engine_mode_84c: Some(2),
+            method_buffer: None,
+            gp10x: true,
+        };
+        let mut services = Services {
+            failure: 0,
+            events: Vec::new(),
+        };
+        initialize_ramfc(&mut memory, p, &mut services).unwrap();
+        let mut words = Vec::new();
+        for off in (0..0x200).step_by(4) {
+            let v = get(&memory, off);
+            if v != 0 {
+                words.push((off, v));
+            }
+        }
+        assert_eq!(
+            words,
+            [
+                (0x10, 0xface),
+                (0x30, 0x7ffff902),
+                (0x48, 0x64000),
+                (0x4c, 0xc0001),
+                (0x84, 0x20400000),
+                (0x94, 0x30000001),
+                (0x9c, 0x100),
+                (0xe4, 0x20),
+                (0xf4, 0x100),
+                (0xf8, 0x10003080),
+            ]
+        );
+        assert_eq!(services.events, [0, 1, 2]);
+    }
+    #[test]
     fn original_whole_ramfc_bytes_partial_failure_and_required_service_order_match() {
         for c in CASES {
             let [variant, timeout, failure] = c.spec;
@@ -337,6 +403,7 @@ mod tests {
                 } else {
                     None
                 },
+                gp10x: false,
             };
             let mut services = Services {
                 failure,

@@ -2094,8 +2094,14 @@ mod tests {
 
     #[test]
     fn gp10x_runlist_entries_match_the_stock_p104_trace() {
-        assert_eq!(fifo::encode_runlist_tsg_gp10x(2, 1, 3, 0x80), [0x0600_e002, 0]);
-        assert_eq!(fifo::encode_runlist_channel_gp10x(2, 0x1_feab_4000), [2, 0x1feab4]);
+        assert_eq!(
+            fifo::encode_runlist_tsg_gp10x(2, 1, 3, 0x80),
+            [0x0600_e002, 0]
+        );
+        assert_eq!(
+            fifo::encode_runlist_channel_gp10x(2, 0x1_feab_4000),
+            [2, 0x1feab4]
+        );
     }
 
     #[test]

@@ -160,6 +160,26 @@ pub fn ramfc_words(
     sink: &mut dyn FnMut(Op) -> NvStatus,
 ) -> NvStatus {
     let word = |offset: u32| (offset, get(memory, offset));
+    if parameters.gp10x {
+        // Stock P104-100 order (mmiotrace-stock-cuda, BAR2 writes of a new channel's RAMFC):
+        // GP_BASE, GP_BASE_HI, GP_PUT, GP_GET, SIGNATURE, FORMATS, PB_HEADER, SUBDEVICE,
+        // ACQUIRE, timeslice, CHID, HCE_CTRL, CONFIG. No VEID / method buffer / TARGET.
+        return sink(Op::Write(&[
+            word(0x48),
+            word(0x4c),
+            word(0x00),
+            word(0x14),
+            word(0x10),
+            word(0x9c),
+            word(0x84),
+            word(0x94),
+            word(0x30),
+            word(0xf8),
+            word(0xe8),
+            word(0xe4),
+            word(0xf4),
+        ]));
+    }
     let config = if parameters.flag_3f9 { 0x100 } else { 0 };
     // GP_BASE, GP_BASE_HI, GP_PUT, GP_GET; SIGNATURE; PB_HEADER; SUBDEVICE; ACQUIRE; the
     // timeslice word; the channel id; HCE_CTRL; the VEID.

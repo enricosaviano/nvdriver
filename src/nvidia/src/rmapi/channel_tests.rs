@@ -76,6 +76,7 @@ impl Default for RecordingEngine {
                 flag_3f9: false,
                 engine_mode_84c: None,
                 subdevice: 0,
+                gp10x: false,
             },
             time: 0x1122_3344_5566_7788,
             log: Vec::new(),
@@ -1174,6 +1175,7 @@ fn image_has_the_words_of_the_traced_kernel_channel() {
             flag_3f9: true,
             engine_mode_84c: Some(2),
             subdevice: 0,
+            gp10x: false,
         },
         ..Default::default()
     };
@@ -3381,6 +3383,7 @@ fn ramfc_write_list_reproduces_the_encoder() {
             flag_3f9,
             engine_mode_84c: mode,
             method_buffer: buffer,
+            gp10x: false,
         };
         let mut expected = [0u8; image::RAMFC_IMAGE_BYTES];
         fifo::initialize_ramfc(&mut expected, parameters, &mut NoServices).unwrap();
