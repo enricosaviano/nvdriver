@@ -2455,8 +2455,10 @@ impl LiveEngine {
             }
             // 2. Preempt all TSGs ever scheduled (`_nv040364rm` + `_nv028338rm`:
             //    write `0x2634 = 0x0100_0000 | tsg`, poll `0x2634 & (1 << 20) == 0`).
+            let pascal = self.arch_mode.is_pascal();
             for &entry in self.tracked_tsgs.as_slice() {
-                if matches!(entry.runlist, 1..=5) {
+                // GP10x: runlist 5 is LCE2 and is preempted (see `preempt_group`).
+                if (!pascal && matches!(entry.runlist, 1..=5)) || (pascal && entry.runlist == 3) {
                     continue;
                 }
                 self.wr32(TSG_PREEMPT_REG, 0x0100_0000 | (entry.tsg_id & 0xfff));
@@ -3665,8 +3667,12 @@ impl Engine for LiveEngine {
         // runlist submit and CCSR unbind cleanly retire the channel.
         // Note: GR0 (runlist 0) and LCEs CE2..CE8 (runlists 6..=12) MUST use real hardware
         // TSG_PREEMPT (0x2634).
+        // On GP10x runlist 5 is LCE2 (PTOP); the stock P104-100 preempts its channels through
+        // 0x2634 like runlist 0/6 (mmiotrace-stock-cuda teardown). Only SEC2 (runlist 3) keeps
+        // the video-engine rule there.
+        let pascal = self.arch_mode.is_pascal();
         if let Some(rl_u8) = self.tsg_runlist_of(group) {
-            if matches!(rl_u8, 1..=5) {
+            if (!pascal && matches!(rl_u8, 1..=5)) || (pascal && rl_u8 == 3) {
                 let rl = rl_u8 as u32;
                 let rl_bit = 1u32 << (rl & 31);
                 let sched = self.rd32(SCHED_DISABLE_REG);

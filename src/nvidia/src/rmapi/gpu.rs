@@ -5991,6 +5991,7 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
                 put(params, 12, 0x11); // perfClkDomains: GPCCLK | MCLK
                 status::OK
             }
+            CMD_PERF_GET_VIRTUAL_PSTATE_INFO if gpu.is_gp104() => virtual_pstate_info_gp104(params),
             // 0x2080a026 `_nv058431rm` [A][O]: NV2080_CTRL_CMD_PERF_GET_VIRTUAL_PSTATE_INFO (532 bytes).
             CMD_PERF_GET_VIRTUAL_PSTATE_INFO => {
                 if params.len() < 20 {
@@ -6040,6 +6041,14 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
                     put(params, base + 8, freq);
                     put(params, base + 12, 0);
                 }
+                status::OK
+            }
+            // Stock P104-100 answers 0 [O] (attr-io-stock); libcuda then reads GPC2CLK.
+            CMD_PERF_GET_CAPS if gpu.is_gp104() => {
+                if params.len() < 4 {
+                    return NvStatus(0x3a);
+                }
+                put(params, 0, 0);
                 status::OK
             }
             // 0x2080a084 `_nv058403rm` [A][O]: perf P-state / boost capabilities (4 bytes).
@@ -7021,4 +7030,38 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
                 .unwrap_or(status::NOT_SUPPORTED),
         }
     }
+}
+
+/// 0x2080a026 on the P104-100 [O] (stock 580.196.11, `cuDeviceGetAttribute` 13/36 in the VM):
+/// INFLECTION0 (0x400) is VPState 2 at P0; GPC2CLK 3467 MHz (CUDA reports half, 1733.5 MHz)
+/// and MCLK 5005 MHz. These are the board's VBIOS boost and memory clocks.
+fn virtual_pstate_info_gp104(params: &mut [u8]) -> NvStatus {
+    if params.len() < 20 {
+        return NvStatus(0x3a);
+    }
+    let count = get(params, 16) as usize;
+    if count > 32 || 20 + count * 16 > params.len() {
+        return status::INVALID_ARGUMENT;
+    }
+    match get(params, 0) {
+        0 => {}
+        0x0000_0400 => params[4] = 2,
+        _ => return status::NOT_SUPPORTED,
+    }
+    let orig_flag = get(params, 8) & 0x1000_0000;
+    put(params, 8, 0x4 | orig_flag);
+    put(params, 12, 0x1); // P0
+    for i in 0..count {
+        let base = 20 + i * 16;
+        let freq = match get(params, base) {
+            0x0000_0001 => 1_733_500, // GPCCLK
+            0x0000_1000 => 3_467_000, // GPC2CLK
+            0x0000_0010 => 5_005_000, // MCLK
+            _ => 0,
+        };
+        put(params, base + 4, 0);
+        put(params, base + 8, freq);
+        put(params, base + 12, 0);
+    }
+    status::OK
 }
