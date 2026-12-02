@@ -1534,6 +1534,9 @@ pub mod fifo {
     pub const NV_PCCSR_CHANNEL_STRIDE: u32 = 8;
     pub const NV_PCCSR_CHANNEL_INST_BIND: u32 = 0x8000_0000;
     pub const NV_PCCSR_CHANNEL_ENABLE_SET: u32 = 0x0000_0100;
+    /// `_nv040207rm` [A] (the GP10x channel enable): `status | 0x400`, the value stock
+    /// 580.178.04 writes on the P104-100 [O].
+    pub const NV_PCCSR_CHANNEL_ENABLE_SET_GP10X: u32 = 0x0000_0400;
     pub const NV_PCCSR_CHANNEL_ENABLE_CLR: u32 = 0x0000_0800;
 
     pub const NV_PPBDMA_BASE: u32 = 0x0004_0000;
@@ -1572,6 +1575,30 @@ pub mod fifo {
             | ((tsg_length as u32) << 16);
         let w1 = tsg_id & 0x0fff;
         [w0, w1]
+    }
+
+    /// GP10x channel runlist entry as stock 580.178.04 writes it on the P104-100 [O]
+    /// (mmiotrace `target/gp104/mmiotrace-stock-cuda.txt`): word0 = chid, word1 = the
+    /// instance block address >> 12.
+    pub const fn encode_runlist_channel_gp10x(chid: u32, instance_address: u64) -> [u32; 2] {
+        [chid & 0x0fff, (instance_address >> 12) as u32]
+    }
+
+    /// GP10x TSG header runlist entry as stock writes it on the P104-100 [O]:
+    /// word0 = `length << 26 | timeout << 18 | scale << 14 | 0x2000 (TSG) | tsg_id`,
+    /// word1 = 0 (observed 0x0600e002 for TSG 2 with one channel, timeout 128, scale 3).
+    pub const fn encode_runlist_tsg_gp10x(
+        tsg_id: u32,
+        tsg_length: u8,
+        timeslice_scale: u8,
+        timeslice_timeout: u8,
+    ) -> [u32; 2] {
+        let w0 = ((tsg_length as u32 & 0x3f) << 26)
+            | ((timeslice_timeout as u32) << 18)
+            | ((timeslice_scale as u32 & 0xf) << 14)
+            | 0x2000
+            | (tsg_id & 0x0fff);
+        [w0, 0]
     }
 
     /// Exact `_nv028203rm` + `_nv028191rm`: runlist base/submit + pending poll.
@@ -1636,6 +1663,14 @@ pub mod fifo {
         MmioOp::Write32 {
             reg: NV_PCCSR_CHANNEL_BASE + chid * NV_PCCSR_CHANNEL_STRIDE,
             val: cur_status | NV_PCCSR_CHANNEL_ENABLE_SET,
+        }
+    }
+
+    /// Exact `_nv040207rm` (GP10x): enable channel via `0x800004 + chid * 8 |= 0x400`.
+    pub const fn ccsr_enable_mmio_gp10x(chid: u32, cur_status: u32) -> MmioOp {
+        MmioOp::Write32 {
+            reg: NV_PCCSR_CHANNEL_BASE + chid * NV_PCCSR_CHANNEL_STRIDE,
+            val: cur_status | NV_PCCSR_CHANNEL_ENABLE_SET_GP10X,
         }
     }
 
@@ -2055,6 +2090,12 @@ mod tests {
         assert_eq!(entry.access_type, 2);
         assert_eq!(entry.client_type, 1);
         assert_eq!(entry.gpc_id, 3);
+    }
+
+    #[test]
+    fn gp10x_runlist_entries_match_the_stock_p104_trace() {
+        assert_eq!(fifo::encode_runlist_tsg_gp10x(2, 1, 3, 0x80), [0x0600_e002, 0]);
+        assert_eq!(fifo::encode_runlist_channel_gp10x(2, 0x1_feab_4000), [2, 0x1feab4]);
     }
 
     #[test]

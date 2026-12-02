@@ -3235,6 +3235,18 @@ impl Engine for LiveEngine {
         // - Runlist 4: NVENC1 (0x1c)
         // - Runlist 5: NVENC2 (0x1d)
         // - Runlists 6..=12: CE2..CE8 (0x0b..=0x11)
+        if matches!(self.arch_mode, EngineArchMode::Pascal(ChipId::Gp104)) {
+            // GP104 PTOP device-info table [O] (stock init mmiotrace on the P104-100, BAR0
+            // 0x22700..0x227fc): GR, LCE0 and LCE1 on runlist 0, LCE2 on 5, SEC2 on 3,
+            // LCE3 on 6; NVDEC/NVENC are fused off on that board.
+            return match engine {
+                1 | 9 | 10 => Some(0),
+                11 => Some(5),
+                12 => Some(6),
+                0x26 => Some(3),
+                _ => None,
+            };
+        }
         match engine {
             1 | 9 | 10 => Some(0),
             11..=17 => Some(engine - 5),
@@ -3424,7 +3436,9 @@ impl Engine for LiveEngine {
         self.record_channel(channel);
         let reg = CCSR_BASE + 4 + 8 * u64::from(channel);
         let cur = self.rd32(reg);
-        if self.arch_mode.is_legacy_8b_runlist() {
+        if self.arch_mode.is_pascal() {
+            self.exec_legacy_mmio(legacy_fifo::ccsr_enable_mmio_gp10x(channel, cur));
+        } else if self.arch_mode.is_legacy_8b_runlist() {
             self.exec_legacy_mmio(legacy_fifo::ccsr_enable_mmio(channel, cur));
         } else {
             self.wr32(reg, cur | 0x400);
@@ -3533,7 +3547,11 @@ impl Engine for LiveEngine {
             let tsg_len = (header[1] & 0xff) as u8;
             let ts_scale = ((header[0] >> 16) & 0xf) as u8;
             let ts_timeout = ((header[0] >> 24) & 0xff) as u8;
-            let v1 = legacy_fifo::encode_runlist_tsg_v1(tsg_id, tsg_len, ts_scale, ts_timeout);
+            let v1 = if self.arch_mode.is_pascal() {
+                legacy_fifo::encode_runlist_tsg_gp10x(tsg_id, tsg_len, ts_scale, ts_timeout)
+            } else {
+                legacy_fifo::encode_runlist_tsg_v1(tsg_id, tsg_len, ts_scale, ts_timeout)
+            };
             self.pramin_write32(base, v1[0]);
             self.pramin_write32(base + 4, v1[1]);
             self.runlist_write_pos += 8;
@@ -3555,7 +3573,13 @@ impl Engine for LiveEngine {
             // Maxwell & Pascal (`_nv040406rm`): 8-byte CHID runlist entry.
             // `fifo::single_channel_runlist`: CHID lives in entry[2][11:0].
             let chid = entry[2] & 0x0fff;
-            let v1 = legacy_fifo::encode_runlist_channel_v1(chid);
+            // GV100-format entry: word2[31:12] and word3 hold the instance address.
+            let inst = u64::from(entry[2] & !0xfff) | (u64::from(entry[3]) << 32);
+            let v1 = if self.arch_mode.is_pascal() {
+                legacy_fifo::encode_runlist_channel_gp10x(chid, inst)
+            } else {
+                legacy_fifo::encode_runlist_channel_v1(chid)
+            };
             self.pramin_write32(base, v1[0]);
             self.pramin_write32(base + 4, v1[1]);
             self.runlist_write_pos += 8;
