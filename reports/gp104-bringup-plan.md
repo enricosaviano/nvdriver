@@ -257,7 +257,8 @@ Follow-up the same day (commit `01de961`):
 - Teardown: GP10x runlist 5 is LCE2. The GV100 rule that skips TSG preempt on runlists 1..=5 (video engines) left the CE channel loaded in PBDMA1, so the next process hung on stale GP_GET. Pascal now preempts every runlist except SEC2 (3), as stock does `[O]`.
 - PERF_GET_CAPS = 0 and VIRTUAL_PSTATE_INFO (VPState 2, GPC2CLK 3467 MHz, MCLK 5005 MHz) as stock `[O]`.
 - **`cuda_parity_suite` (sm_61 variant from `tools/vm/gp104/make_suite_sm61.py`): output identical to stock**, including every digest and attribute.
-  - `passed:false` on both drivers comes only from cuBLAS/cuFFT/cuRAND not being loadable in the VM and from WMMA, which sm_61 lacks and which is skipped.
+  - With `LD_LIBRARY_PATH=/usr/local/cuda-12.8/lib64` and NVRTC set to `compute_61`, the suite passes completely (**`passed:true`**) on both drivers, with identical output. It covers cuBLAS, cuBLASLt, cuFFT, cuRAND, NVRTC, graphs, IPC, VMM and UVM managed memory.
+  - WMMA is skipped, since sm_61 does not have it.
 
 Next: llama.cpp in the VM, then phase 2 (§6).
 

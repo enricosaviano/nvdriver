@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Derive a Pascal (sm_61) variant of tools/cuda_parity_suite.c for the P104-100.
 
-- PTX targets sm_70 -> sm_61.
+- PTX targets sm_70 -> sm_61, NVRTC compute_70 -> compute_61.
 - Test 1o (Volta tensor-core WMMA) is skipped: sm_61 has no WMMA, stock fails it too (218).
 - Every CHECK prints "@<line> <call>" to stderr before it runs, so a hang shows its call.
 
@@ -10,7 +10,7 @@ Usage: make_suite_sm61.py <in.c> <out.c>
 import sys
 
 src = open(sys.argv[1]).read()
-src = src.replace(".target sm_70", ".target sm_61")
+src = src.replace(".target sm_70", ".target sm_61").replace("compute_70", "compute_61")
 
 check = '''#define CHECK(expr) do { \\
     fprintf(stderr, "@%d %s\\n", __LINE__, #expr); \\
