@@ -37,6 +37,29 @@ static const char PTX[] =
     "  add.f32 %f1, %f1, %f2; add.f32 %f3, %f3, %f4; add.f32 %f1, %f1, %f3;\n"
     "  mov.u32 %r4, %ctaid.x; mov.u32 %r5, %ntid.x; mad.lo.u32 %r6, %r4, %r5, %r2;\n"
     "  mul.wide.u32 %rd2, %r6, 4; add.u64 %rd3, %rd1, %rd2; st.global.f32 [%rd3], %f1;\n"
+    "  ret;\n}\n"
+    ".visible .entry clk_probe(.param .u64 out, .param .u32 iters) {\n"
+    "  .reg .u32 %r<8>; .reg .u64 %rd<12>; .reg .f32 %f<8>; .reg .pred %p<2>;\n"
+    "  ld.param.u64 %rd1, [out]; ld.param.u32 %r1, [iters];\n"
+    "  mov.u64 %rd2, %globaltimer; mov.u64 %rd3, %clock64;\n"
+    "  mov.u32 %r2, %tid.x; cvt.rn.f32.u32 %f1, %r2; mov.f32 %f2, 0f3F7FFFFF; mov.f32 %f3, 0f3A83126F;\n"
+    "  mov.u32 %r3, 0;\nCL:\n"
+    "  fma.rn.f32 %f1, %f1, %f2, %f3; fma.rn.f32 %f1, %f1, %f2, %f3;\n"
+    "  add.u32 %r3, %r3, 1; setp.lt.u32 %p1, %r3, %r1; @%p1 bra CL;\n"
+    "  mov.u64 %rd4, %globaltimer; mov.u64 %rd5, %clock64;\n"
+    "  sub.u64 %rd6, %rd4, %rd2; sub.u64 %rd7, %rd5, %rd3;\n"
+    "  mov.u32 %r4, %ctaid.x; or.b32 %r5, %r4, %r2; setp.ne.u32 %p1, %r5, 0; @%p1 bra CD;\n"
+    "  st.global.u64 [%rd1], %rd6; st.global.u64 [%rd1+8], %rd7; st.global.f32 [%rd1+16], %f1;\n"
+    "CD:\n  ret;\n}\n"
+    ".visible .entry rand_gather(.param .u64 x, .param .u64 y, .param .u32 mask, .param .u32 iters) {\n"
+    "  .reg .u32 %r<12>; .reg .u64 %rd<8>; .reg .f32 %f<4>; .reg .pred %p<2>;\n"
+    "  ld.param.u64 %rd1, [x]; ld.param.u64 %rd2, [y]; ld.param.u32 %r1, [mask]; ld.param.u32 %r2, [iters];\n"
+    "  mov.u32 %r3, %ctaid.x; mov.u32 %r4, %ntid.x; mov.u32 %r5, %tid.x; mad.lo.u32 %r6, %r3, %r4, %r5;\n"
+    "  mul.lo.u32 %r7, %r6, -1640531535; mov.f32 %f1, 0f00000000; mov.u32 %r8, 0;\nGL:\n"
+    "  mul.lo.u32 %r7, %r7, 1664525; add.u32 %r7, %r7, 1013904223; and.b32 %r9, %r7, %r1;\n"
+    "  mul.wide.u32 %rd3, %r9, 4; add.u64 %rd4, %rd1, %rd3; ld.global.cg.f32 %f2, [%rd4]; add.f32 %f1, %f1, %f2;\n"
+    "  add.u32 %r8, %r8, 1; setp.lt.u32 %p1, %r8, %r2; @%p1 bra GL;\n"
+    "  mul.wide.u32 %rd5, %r6, 4; add.u64 %rd6, %rd2, %rd5; st.global.f32 [%rd6], %f1;\n"
     "  ret;\n}\n";
 
 #define L(name) name = dlsym(lib, #name)
@@ -52,12 +75,15 @@ int main(void) {
     CUresult (*cuLaunchKernel)(CUfunction, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, void *, void **, void **);
     CUresult (*cuEventCreate)(CUevent *, unsigned), (*cuEventRecord)(CUevent, void *), (*cuEventSynchronize)(CUevent);
     CUresult (*cuEventElapsedTime)(float *, CUevent, CUevent), (*cuCtxSynchronize)(void);
+    CUresult (*cuMemcpyDtoH_v2)(void *, CUdeviceptr, size_t);
     L(cuInit); L(cuDeviceGet); L(cuCtxCreate_v2); L(cuMemAlloc_v2); L(cuMemcpyDtoD_v2); L(cuMemsetD32_v2);
     L(cuModuleLoadData); L(cuModuleGetFunction); L(cuLaunchKernel); L(cuEventCreate); L(cuEventRecord);
-    L(cuEventSynchronize); L(cuEventElapsedTime); L(cuCtxSynchronize);
-    int dev; CUcontext ctx; CUmodule mod; CUfunction fs, ff; CUevent a, b; float ms;
+    L(cuEventSynchronize); L(cuEventElapsedTime); L(cuCtxSynchronize); L(cuMemcpyDtoH_v2);
+    int dev; CUcontext ctx; CUmodule mod; CUfunction fs, ff, fc, fg; CUevent a, b; float ms;
     C(cuInit(0)); C(cuDeviceGet(&dev, 0)); C(cuCtxCreate_v2(&ctx, 0, dev));
     C(cuModuleLoadData(&mod, PTX)); C(cuModuleGetFunction(&fs, mod, "stream_add")); C(cuModuleGetFunction(&ff, mod, "fma_loop"));
+    C(cuModuleGetFunction(&fc, mod, "clk_probe"));
+    C(cuModuleGetFunction(&fg, mod, "rand_gather"));
     C(cuEventCreate(&a, 0)); C(cuEventCreate(&b, 0));
     const size_t sz = 256u << 20; unsigned n = (unsigned)(sz / 4);
     CUdeviceptr x, y, o;
@@ -81,6 +107,19 @@ int main(void) {
     C(cuLaunchKernel(ff, 15 * 64, 1, 1, 256, 1, 1, 0, 0, pf, 0));
     C(cuEventRecord(b, 0)); C(cuEventSynchronize(b)); C(cuEventElapsedTime(&ms, a, b));
     double gflops = 2.0 * 8 * iters * (15.0 * 64 * 256) / (ms * 1e6);
-    printf("{\"d2d_GBps\":%.1f,\"kernel_rw_GBps\":%.1f,\"fma_GFLOPS\":%.0f}\n", d2d, kbw, gflops);
+    // SM clock under full load: clock64 ticks of block 0 / globaltimer ns over ~0.5 s.
+    unsigned citers = 4000000; void *pc[] = {&o, &citers}; uint64_t cr[3] = {0, 0, 0};
+    C(cuLaunchKernel(fc, 15 * 64, 1, 1, 256, 1, 1, 0, 0, pc, 0)); C(cuCtxSynchronize());
+    C(cuMemcpyDtoH_v2(cr, o, 24));
+    double sm_mhz = cr[0] ? 1e3 * (double)cr[1] / (double)cr[0] : 0;
+    // Random 4-byte loads over the 256 MiB buffer (TLB / DRAM page behaviour).
+    unsigned gmask = n - 1, giters = 256; void *pg[] = {&x, &y, &gmask, &giters};
+    C(cuLaunchKernel(fg, 15 * 64, 1, 1, 256, 1, 1, 0, 0, pg, 0)); C(cuCtxSynchronize());
+    C(cuEventRecord(a, 0));
+    C(cuLaunchKernel(fg, 15 * 64, 1, 1, 256, 1, 1, 0, 0, pg, 0));
+    C(cuEventRecord(b, 0)); C(cuEventSynchronize(b)); C(cuEventElapsedTime(&ms, a, b));
+    double gloads = (double)giters * 15 * 64 * 256 / (ms * 1e3);
+    printf("{\"d2d_GBps\":%.1f,\"kernel_rw_GBps\":%.1f,\"fma_GFLOPS\":%.0f,\"sm_MHz\":%.0f,\"clk_window_ms\":%.0f,\"rand_Mloads_s\":%.0f}\n",
+           d2d, kbw, gflops, sm_mhz, cr[0] / 1e6, gloads);
     return 0;
 }

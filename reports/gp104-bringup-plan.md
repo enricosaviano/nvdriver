@@ -273,3 +273,18 @@ Follow-up the same day (commit `01de961`):
 Next: Pascal perf/clk/volt state load through the PMU (`reports/gp104-perf-rea/`), then phase 2 (§6).
 
 Testing note: `make modules` must run on the test host after each rsync. A module built on the dev box (another kernel) fails in the VM with "disagrees about version of symbol module_layout".
+
+### 2026-12-02: the P104-100 leaves its boot clocks (perf-state replay)
+
+Commit `4279a95` and the one after it. Details and tables: `reports/gp104-perf-rea/README.md`.
+
+- `gpu::perf_profile` + `pmu_fbq::Transport::execute_raw` + `pmu_bringup::runtime_gp104_perf`: once the PMU runs, the 'PERF' record of gp104.fw is replayed. It holds RM's pre-PMU FB pad/VREF bank and clock/therm writes, the stock PMU command stream of the first open (#1–#56, #71–#101), and RM's GPU-Boost steps recorded under load `[O]`. Modparam `gp104_perf` (0 off, 1 on, 2 log every PMU reply).
+- Built with `tools/vm/gp104/make_perf_profile.py target/gp104/pmu-stream.json <gp104.fw> <out> --pre-trace=target/gp104/mmiotrace-stock-cuda.txt --boost=target/gp104/pmu-stream-boost.json:105-128 --boost=target/gp104/pmu-stream-boost.json:314-321`, installed over `/usr/lib/firmware/nvidia-rs/580.178.04/gp104.fw` on the test host (the original pack is kept as `target/gp104/gp104.fw.orig`).
+- All 119 PMU commands return status 0. MPLL 0x132000 = 0x98030001 and FBPA timings 0x9a0400 = 0x171f as stock; SM clock 1873 MHz, VID PWM 0x7a.
+- `[G]`: D2D 286–288 GB/s (stock 277–287), FMA 6.46 TFLOPS, CUDA parity suite passed and identical to stock, llama.cpp output identical, tg128 197–202 t/s (stock 188–198.5), pp512 12757–12809 (stock 13045, −2 %), MUL_MAT 1–3 % faster than stock.
+- Debug path that found the FB failure: `tools/vm/gp104/perf_bisect.sh <tag> <gp104_perf> --skip-cmds=...` (guest side `perf_check.sh`: PMU state and a PRAMIN read of VRAM before and after `perf_probe`).
+
+Open:
+- No governor: the board stays at the boost point (no idle P8, no RM-side thermal/power arbitration). Next step for this: a GP104 tick in `run_runtime_hold` that drops to the P0 base step (#71–#101 end state) above a temperature threshold and back.
+- The profile is a board recording. The REA-derived builders (VBIOS perf/clk/volt tables → BOARDOBJ payloads, SEQ script generation) replace it per AGENTS §1.
+- pp512 remains ~2 % below stock with the same SM clock.

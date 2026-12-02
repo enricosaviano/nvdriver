@@ -1,6 +1,44 @@
 # GP104 performance state: evidence and plan
 
-## Measured `[G]` vs `[O]`
+## Result (2026-12-02, commit after `4279a95`)
+
+nvidia_rs now replays the stock perf-state load (`gpu::perf_profile`, the 'PERF' record of
+gp104.fw built by `tools/vm/gp104/make_perf_profile.py`) once the PMU runs. VFIO VM, P104-100:
+
+| | stock 580.196.11 | nvidia_rs before | nvidia_rs now |
+|---|---|---|---|
+| D2D copy | 277–287 GB/s | 22 GB/s | **286–288 GB/s** |
+| streaming kernel r+w | 273 GB/s | 22 GB/s | **271–273 GB/s** |
+| FP32 FMA loop | 5.2–6.5 TFLOPS | 2.1 TFLOPS | **6.46 TFLOPS** |
+| SM clock under load (`clk_probe`) | 1356–1400 MHz at start, 1880 MHz once boosted | ~550 MHz (from FMA) | **1873 MHz from the start** |
+| random 4-byte loads | 2249 M/s | – | 2247 M/s |
+| llama.cpp SmolLM2-135M Q4_K_M pp512 | 13045 ± 40 (13421 ± 399 earlier) | 3259 | 12757–12809 |
+| llama.cpp tg128 | 188–198.5 t/s | 74.6 | **197–202 t/s** |
+| test-backend-ops MUL_MAT (m=4096 k=14336) | 1.00 | – | 0.97–0.99 of stock time (n=512 and n=1) |
+| CUDA parity suite (sm_61, math libs) | passed | passed | **passed, output identical** |
+| llama.cpp greedy output | sha c95e5b2a34ccf290 | same | same |
+
+How the profile is built `[O]`:
+1. Commands #1–#56 and #71–#101 of the stock first-open stream (`pmu-stream.json`, from
+   `mmiotrace-stock-cuda.txt`): BOARDOBJGRP loads of PERF/PMGR/LPWR/VOLT/THERM/CLK, then the
+   perf changes and the two memory-clock switches (SEQ scripts at super-surface 0x206f60). Unit
+   0x0a (ACR) and #57–#70 (GR/FECS start) are left out: nvidia_rs does those itself.
+2. Before them, RM's own writes from its state load before the PMU boots: the FBIO pad / VREF
+   per-pstate banks (0x9a08e0 / 0x9a065c select bank 0x10 and 0x20; 0x9006a0.., 0x984dxx..,
+   0x9a070c, 0x9a0584) and 0x1371c8, 0x137c00, 0x137450, 0x206b8, 0x10ecc0. **Without the pad
+   banks the switch to 5005 MHz trains GDDR5X with nvidia_rs's boot pad settings and VRAM reads
+   back 0xffffffff** (found by bisecting the stream: #92 fine, #93 = SEQ to P0 kills the FB).
+3. After them, RM's GPU-Boost steps recorded under sustained matmul load
+   (`mmiotrace-stock-boost.txt`, `pmu-stream-boost.json` #105–#128 and #314–#321): CLK f0a lock,
+   VOLT f05/f02 (881 → 1062.5 mV), CLK f0b (GPC2CLK 3234 → 3796 MHz), unit 0x11 f02 ×2, CLK f0a,
+   PERF f0a. Stock raises clocks this way only while it sees load and drops to P8 when idle; the
+   profile leaves the board at the highest step stock used (VID PWM 0x7a, GPC2CLK 3796000 kHz).
+
+Not yet done: a governor. nvidia_rs stays at that P0 boost point (no idle downclock and no
+thermal/power arbitration on the RM side; the PMU's PMGR/THERM policies are loaded). Observed
+sustained temperature in the VM tests: 52–53 °C (0x20400).
+
+## Measured before the replay `[G]` vs `[O]`
 
 `tools/vm/gp104/perf_probe.c` in the VFIO VM, P104-100, 2026-12-02:
 

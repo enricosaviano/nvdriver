@@ -16,6 +16,7 @@ GR/FECS start (#57..#70), and everything after the P0 perf change (#104.., runti
 
 Usage: make_perf_profile.py <pmu-stream.json> <gp104.fw in> <gp104.fw out> [--list]
        [--skip-units=3,6] [--skip-cmds=12,13]  (bisection)
+       [--boost=<stream.json>:<first>-<last>]  (append recorded GPU-boost steps)
        [--pre-trace=<stock mmiotrace>]  (prepend RM's FB pad/VREF bank writes made before the PMU)
 """
 import hashlib
@@ -51,9 +52,13 @@ def element_of(cmd):
     raise SystemExit(f"#{cmd['n']}: element at {base:#x} not in the recorded surface writes")
 
 
+PRE_STATE_T = 9.4  # stock trace: RM state load (clk/therm/FB init) at 9.436..9.443 s
+
+
 def pre_writes(trace, t_end):
-    """RM's own FB pad/VREF bank writes before the PMU boots ([O], 0x9xxxxx): the per-pstate
-    banks (selected through 0x9a08e0 / 0x9a065c) the memory-clock switch to P0 trains with."""
+    """RM's own writes before the PMU boots ([O]): the FB pad/VREF per-pstate banks (selected
+    through 0x9a08e0 / 0x9a065c) the memory-clock switch to P0 trains with, and the clock /
+    thermal settings of its state load (0x1371c8, 0x137c00, 0x137450, 0x206b8, 0x10ecc0)."""
     out = []
     for line in open(trace):
         p = line.split()
@@ -61,9 +66,15 @@ def pre_writes(trace, t_end):
             continue
         if float(p[2]) > t_end:
             break
-        a = int(p[4], 16)
-        if 0xFD000000 <= a < 0xFE000000 and 0x900000 <= a - 0xFD000000 < 0xA00000:
-            out.append((a - 0xFD000000, int(p[5], 16)))
+        a = int(p[4], 16) - 0xFD000000
+        if not 0 <= a < 0x1000000:
+            continue
+        # FB pads: the whole pre-PMU history. Clock/therm/FB-power: RM's state load right
+        # before the PMU (t >= PRE_STATE_T; the earlier ones are its devinit-time mux setup).
+        late = float(p[2]) >= PRE_STATE_T and (0x130000 <= a < 0x140000 or 0x20000 <= a < 0x21000
+                                                or 0x10E000 <= a < 0x10F000)
+        if 0x900000 <= a < 0xA00000 or late:
+            out.append((a, int(p[5], 16)))
     return out
 
 
@@ -78,7 +89,9 @@ def build(cmds, listing, trace=None):
         if listing:
             print(f"pre: {len(pre)} FB writes {[(hex(o), hex(v)) for o, v in pre][:6]}")
     for c in cmds:
-        if c["n"] not in KEEP:
+        if c.get("boost"):
+            pass
+        elif c["n"] not in KEEP:
             continue
         e = element_of(c)
         heap = int.from_bytes(e[4:6], "little")
@@ -100,11 +113,14 @@ def build(cmds, listing, trace=None):
             for s, pb in parts:
                 if s < QUEUE_HI or not any(pb):
                     continue
+                if s + len(pb) > SURFACE_LIMIT and c.get("boost"):
+                    continue  # the load-time stream also writes CUDA buffers past the surface
                 if s + len(pb) > SURFACE_LIMIT:
                     raise SystemExit(f"#{c['n']}: surface {s:#x}+{len(pb):#x} beyond the mapped surface")
                 ops.append(struct.pack("<III", 1, s, len(pb)) + pb + bytes(-len(pb) % 4))
                 stats["surf"] += len(pb)
-        writes = [(o, v) for o, v in c["bar0"] if allowed(o) and o & 3 == 0]
+        writes = [(o, v) for o, v in c["bar0"] if allowed(o) and o & 3 == 0
+                  and not (c.get("boost") and 0x88000 <= o < 0x8C000)]
         if c["n"] == 1:
             writes = []  # everything before the first command is our own init
         for o, v in writes:
@@ -155,6 +171,14 @@ def main():
             SKIP_CMDS.update(int(x) for x in a.split("=", 1)[1].split(","))
     cmds = json.load(open(sys.argv[1]))
     trace = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--pre-trace=")), None)
+    for a in sys.argv:
+        if a.startswith("--boost="):
+            # --boost=<stream.json>:<first>-<last>: append RM's GPU-boost perf changes recorded
+            # under sustained load (CLK f0a/f0b, VOLT f05/f02, unit 0x11 f02, PERF f0a).
+            path, span = a.split("=", 1)[1].rsplit(":", 1)
+            lo, hi = (int(x) for x in span.split("-"))
+            extra = [dict(c, boost=True) for c in json.load(open(path)) if lo <= c["n"] <= hi]
+            cmds = cmds + extra
     blob, stats = build(cmds, "--list" in sys.argv, trace)
     out = repack(open(sys.argv[2], "rb").read(), blob)
     open(sys.argv[3], "wb").write(out)
