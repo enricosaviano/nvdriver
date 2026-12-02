@@ -127,6 +127,19 @@ pub fn initialize_timeouts(
     }
     Ok(())
 }
+/// GP104 KernelFifo+1d0 `_nv027976rm`, called by `_nv028025rm` between the
+/// PBDMA interrupt setup (+1d8) and the register overrides (+128). The GV100
+/// body `_nv027977rm` returns without effect.
+pub fn gp104_fifo_1d0(io: &mut impl RegisterIo) -> Result<(), NvStatus> {
+    io.write32(0x2258, 0x30)
+}
+/// GP104 KernelFifo+500 `_nv027656rm`, last of the `_nv028308rm` tail after
+/// +640/+508/+518: sets every timeslice field of 0x2a0c, keeping bit 31.
+/// The GV100 body `_nv027657rm` returns without effect.
+pub fn gp104_fifo_500(io: &mut impl RegisterIo) -> Result<(), NvStatus> {
+    let raw = io.read32(0x2a0c)?;
+    io.write32(0x2a0c, raw | 0x7fff_ffff)
+}
 #[derive(Clone, Copy)]
 pub struct RegisterOverride {
     pub encoded_address: u32,

@@ -17,6 +17,17 @@
 //! +750 (_nv030519rm), +758 (_nv030891rm), +760 (_nv030902rm) and +768
 //! (_nv030894rm).
 use super::clock_gating_tables::{BLCG, ENGINE_DESCRIPTORS, SLCG};
+use super::clock_gating_tables_gp104 as gp104;
+
+/// Which chip's GPU-object table functions (GPU+740/748/750) are bound.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tables {
+    /// _nv030423rm, _nv030728rm, _nv030519rm.
+    #[default]
+    Gv100,
+    /// _nv030421rm, _nv030726rm, _nv030518rm (tools/gen_gp104_clock_gating_tables.py).
+    Gp104,
+}
 use crate::gpu::registers::RegisterIo;
 use nv_rs_abi::NvStatus;
 
@@ -98,18 +109,40 @@ pub trait Services: RegisterIo {
     /// The Graphics function at +1038 (GV100 _nv031785rm). Its result is
     /// discarded.
     fn graphics_slot_1038(&mut self) -> Result<(), NvStatus>;
+    /// The chip whose table functions the GPU object binds.
+    fn tables(&self) -> Tables {
+        Tables::Gv100
+    }
 }
 
 /// _nv030423rm with _nv030556rm: the first listed table, or none.
 pub fn blcg_table(table: u32) -> &'static [(u32, u32)] {
-    BLCG.iter()
+    blcg_table_for(Tables::Gv100, table)
+}
+
+/// GPU+740 of the given chip: the first listed table, or none.
+pub fn blcg_table_for(tables: Tables, table: u32) -> &'static [(u32, u32)] {
+    let list = match tables {
+        Tables::Gv100 => BLCG,
+        Tables::Gp104 => gp104::BLCG,
+    };
+    list.iter()
         .find(|entry| entry.0 == table)
         .map_or(&[], |entry| entry.1)
 }
 
 /// _nv030728rm with _nv030732rm: the first listed table, or none.
 pub fn slcg_table(table: u32) -> &'static [(u32, u32, u32)] {
-    SLCG.iter()
+    slcg_table_for(Tables::Gv100, table)
+}
+
+/// GPU+748 of the given chip: the first listed table, or none.
+pub fn slcg_table_for(tables: Tables, table: u32) -> &'static [(u32, u32, u32)] {
+    let list = match tables {
+        Tables::Gv100 => SLCG,
+        Tables::Gp104 => gp104::SLCG,
+    };
+    list.iter()
         .find(|entry| entry.0 == table)
         .map_or(&[], |entry| entry.1)
 }
@@ -121,8 +154,16 @@ pub const fn is_graphics_table(table: u32) -> bool {
 
 /// _nv030519rm.
 pub fn engine_descriptor(table: u32) -> u32 {
-    ENGINE_DESCRIPTORS
-        .iter()
+    engine_descriptor_for(Tables::Gv100, table)
+}
+
+/// GPU+750 of the given chip.
+pub fn engine_descriptor_for(tables: Tables, table: u32) -> u32 {
+    let list = match tables {
+        Tables::Gv100 => ENGINE_DESCRIPTORS,
+        Tables::Gp104 => gp104::ENGINE_DESCRIPTORS,
+    };
+    list.iter()
         .find(|entry| entry.0 == table)
         .map_or(UNLISTED_DESCRIPTOR, |entry| entry.1)
 }
@@ -142,12 +183,13 @@ pub fn load_blcg<S: Services>(
     if child.is_some_and(|child| child.byte_183) {
         return Ok(());
     }
-    let entries = blcg_table(table);
+    let chip = services.tables();
+    let entries = blcg_table_for(chip, table);
     if entries.is_empty() {
         return Ok(());
     }
     if !is_graphics_table(table) {
-        let descriptor = engine_descriptor(table);
+        let descriptor = engine_descriptor_for(chip, table);
         let enabled = services.feature_state(FEATURE_BLCG, descriptor)? != 1;
         services.record_feature(FEATURE_BLCG, descriptor, enabled)?;
         for &(offset, value) in entries {
@@ -175,7 +217,7 @@ pub fn load_blcg<S: Services>(
 
 /// _nv030310rm(gpu, table): writes zero to every register of the table.
 pub fn clear_blcg<S: Services>(services: &mut S, table: u32) -> Result<(), NvStatus> {
-    let entries = blcg_table(table);
+    let entries = blcg_table_for(services.tables(), table);
     if entries.is_empty() {
         return Ok(());
     }
@@ -202,7 +244,8 @@ pub fn load_slcg<S: Services>(
     if child.is_some_and(|child| child.byte_184) {
         return Ok(());
     }
-    let entries = slcg_table(table);
+    let chip = services.tables();
+    let entries = slcg_table_for(chip, table);
     if entries.is_empty() {
         return Ok(());
     }
@@ -210,7 +253,7 @@ pub fn load_slcg<S: Services>(
     let descriptor = if graphics {
         GRAPHICS_DESCRIPTOR
     } else {
-        engine_descriptor(table)
+        engine_descriptor_for(chip, table)
     };
     let mut first = false;
     if services.feature_state(FEATURE_SLCG, descriptor)? != 1 {

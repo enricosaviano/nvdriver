@@ -161,6 +161,8 @@ Run: `tools/vm/gp104/run_level.sh <level>` on the test host, with `legacy_staged
 | L3 engine reset | OK | — |
 | L4 BAR2 | OK, same notes as the V100 baseline (`42320005 50000056` is the known diagnostic) | GP104 placement: hidden BAR2 = Pascal replayable fault buffer `0x2a78` (`_nv039315rm`), comptag granularity `0x800/0x10000` (`_nv045238rm`) |
 | L5 NVDEC HS | OK, not run (`4e440005=0`, stage `ffff0003`) | GP104 scrub predicate: `+cc0` is `_nv045386rm` (true only below 0xa00 MiB FB). `[O]` the stock driver makes no NVDEC access |
-| L6 PFIFO | runs to `46490001=0x60000`; some reads return `0xbad00200` / `0xbad00100` (notes `4649030a/b`, `46490310`, `46490404`) | next: compare with the FIFO HAL delta (`_nv005971rm`/`_nv005970rm`, 13 slots) and the stock trace |
+| L6 PFIFO | OK (`46490001=0x60000`), FIFO 0x2000-0x3000 and PBDMA writes match the stock mmiotrace except runlist buffer addresses (heap layout) | GP104 clock-gating tables (`tools/gen_gp104_clock_gating_tables.py`: GPU+740/748/750 = `_nv030421rm`/`_nv030726rm`/`_nv030518rm`), KernelFifo+1d0 `_nv027976rm` (`0x2258=0x30`) and +500 `_nv027656rm` (`0x2a0c\|=0x7fffffff`) |
 
 Caveat: `nvocdump` misses some NVOC init functions, for example `_nv005936rm` (MemorySystem). Its halspec read pattern escaped the scan heuristic. Check the owning init with `nvoc <init> <chip>` directly before relying on `hal-delta-repo-functions.json`.
+
+Tooling added 2026-12-02: `tools/vm/gp104/rust_trace.sh <level> <tag>` mmiotraces nvidia_rs in the VM. `tools/vm/gp104/mmio_diff.py <stock> <rust> <lo> <hi>` diffs BAR0 writes in a register range against `target/gp104/mmiotrace-stock-init.txt`. The remaining 0xbad reads at L6 (0x26e0, 0x26ec, 0x5a12c) come from the GV100 diagnostic readback list only.

@@ -30,6 +30,7 @@ pub mod clock_gating;
 pub mod clock_gating_feature_tables;
 pub mod clock_gating_providers;
 pub mod clock_gating_tables;
+pub mod clock_gating_tables_gp104;
 pub mod clock_inputs;
 pub mod clock_level;
 pub mod clock_level_memory;

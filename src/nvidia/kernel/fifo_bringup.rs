@@ -281,6 +281,8 @@ struct FifoIo<'a> {
     default_us: u32,
     deadline_ns: u64,
     observed: Observed,
+    /// GPU+740/748/750 table functions of this chip.
+    tables: clock_gating::Tables,
 }
 impl FifoIo<'_> {
     fn stop<T>(&mut self, reason: u32) -> Result<T, NvStatus> {
@@ -383,6 +385,9 @@ impl mc_reset::Services for FifoIo<'_> {
 }
 
 impl clock_gating::Services for FifoIo<'_> {
+    fn tables(&self) -> clock_gating::Tables {
+        self.tables
+    }
     /// _nv031034rm on the registry words (reports/
     /// gpu-clock-gating-providers-validation.json, item 1).
     fn feature_state(&mut self, feature: u32, descriptor: u32) -> Result<u32, NvStatus> {
@@ -782,7 +787,14 @@ fn level(
         owners: &mut owners[..runlists],
         lpwr: lpwr::Reference::default(),
     };
+    let boot42 = guard.read(0xa00).map_err(|_| -5)?;
+    let tables = if (boot42 >> 24) & 0x3f == 0x13 && (boot42 >> 20) & 0xf == 4 {
+        clock_gating::Tables::Gp104
+    } else {
+        clock_gating::Tables::Gv100
+    };
     let mut io = FifoIo {
+        tables,
         registers: guard,
         notes: Notes(notes.0),
         words: overrides.words,

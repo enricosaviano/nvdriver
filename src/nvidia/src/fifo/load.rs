@@ -542,6 +542,11 @@ fn load_body<S: Services>(
     state.fifo_7f0 = masks.fifo;
     init::initialize_interrupts(services, masks)?;
     init::initialize_pbdma_interrupts(services, inputs.pbdma_count)?;
+    // +1d0: chip HAL (the clock-gating table binding names the chip).
+    let gp104 = services.tables() == clock_gating::Tables::Gp104;
+    if gp104 {
+        init::gp104_fifo_1d0(services)?;
+    }
     init::apply_register_overrides(services, inputs.overrides)?;
     let child = inputs.clock.gpu_22c8.and_then(|object| object.child_11d8);
     if child.is_some_and(|child| !child.byte_183) {
@@ -567,6 +572,9 @@ fn load_body<S: Services>(
         inputs.config.pbdma_timeout,
         inputs.config.forced_7c7,
     )?;
+    if gp104 {
+        init::gp104_fifo_500(services)?;
+    }
     Ok(NvStatus::OK)
 }
 
@@ -704,7 +712,7 @@ pub fn unload<S: Services>(
     }
     services.timeout_start(0)?;
     // OBJFIFO+7c4 is set by the GV100 property initializer _nv005820rm.
-    for &(offset, _, unloaded) in clock_gating::slcg_table(FIFO_BLOCK) {
+    for &(offset, _, unloaded) in clock_gating::slcg_table_for(services.tables(), FIFO_BLOCK) {
         services.write32(offset, unloaded)?;
     }
     let pending = services.read32(INTERRUPT)?;
