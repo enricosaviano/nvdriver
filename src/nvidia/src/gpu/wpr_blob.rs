@@ -485,6 +485,7 @@ pub fn compose_gv100(
 
 /// `compose_gv100` with the description written through `composed` (see
 /// `compose_into`).
+#[inline(never)]
 pub fn compose_gv100_into(
     pack: &Pack<'_>,
     inputs: &Gv100Inputs,
@@ -706,6 +707,7 @@ pub fn gp104_scratch_bytes(pack: &Pack<'_>) -> Result<usize, Error> {
 /// LSB offsets 0x300, 0x4f00, 0xb800, 0x55600, owner 7, lazy 1/1/0/1). GP104
 /// registers no NVDEC LS client. The FECS/GPCCS images come from the GP104
 /// netlist in the same manager660 slot 3; the policy is GV100's.
+#[inline(never)]
 pub fn compose_gp104_into(
     pack: &Pack<'_>,
     inputs: &Gv100Inputs,

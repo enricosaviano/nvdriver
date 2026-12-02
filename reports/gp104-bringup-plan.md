@@ -187,3 +187,17 @@ Tooling added 2026-12-02: `tools/vm/gp104/rust_trace.sh <level> <tag>` mmiotrace
   - Empty bodies: the features block and +1230.
 
   `gr_init::GP104` chip constants (GPU+420 `_nv030622rm` table, GraphicsManager/Lpwr initializers emulated). nvidia_rs no longer writes any GR register that stock does not write. The few final values still different (0x404170, 0x404488/0x40448c, 0x418828, 0x419cc0) are rewritten later by stock during the FECS boot and golden-context steps, which are levels 8-9 here.
+
+### 2026-12-02: level 8 (ACR on SEC2) completes on the P104-100
+
+`bringup=8` reaches stage `0x80000`:
+- The HS ACR image (GP104 bundle 0x1143150) runs on SEC2 with mailbox 0.
+- Region 1 reads set after the load (`41430032=1`).
+- The unload on the PMU (bundles 0x11413c0/0x11410e8) returns 0 and clears it.
+
+The work behind it:
+- GP104 WPR composition: 4 clients. It is byte-identical to the region the stock driver wrote, except the version-specific PMU/SEC2 RTOS images and signatures. `tools/vm/gp104/trace_vram.py` reconstructs the stock framebuffer from the mmiotrace.
+- `acr_load::hs_bundle` and `acr_unload::bundles` pick the loaded container's chip; GP104 has one image per bundle (0x23/0x18).
+- `placement::WPR_REQUEST_GP104` (0xa0000). The PMU super surface is the same `_nv052177rm` body as GV100.
+- The ACR level admits GP104 BOOT0.
+- `compose_gv100_into` and `compose_gp104_into` are `#[inline(never)]` to keep the kernel's 1 KiB frame limit.

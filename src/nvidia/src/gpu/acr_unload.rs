@@ -63,6 +63,19 @@ use nv_rs_abi::NvStatus;
 pub const BUNDLE_IMAGE: u32 = 0x114_1350;
 /// Bundle of OBJACR+2e0 (_nv016844rm): the signature records.
 pub const BUNDLE_SIGNATURES: u32 = 0x114_1058;
+/// GP104 unload bundles (OBJACR+2d0 `_nv016852rm`, +2e0 `_nv016843rm`):
+/// one image (0x23/0x18) and the same signature tags.
+pub const BUNDLE_IMAGE_GP104: u32 = 0x114_13c0;
+pub const BUNDLE_SIGNATURES_GP104: u32 = 0x114_10e8;
+
+/// The unload image and signature bundles of the loaded container's chip.
+pub fn bundles(pack: &Pack<'_>) -> (u32, u32) {
+    if flcn::tagged(pack, BUNDLE_IMAGE_GP104, 0x23).is_some() {
+        (BUNDLE_IMAGE_GP104, BUNDLE_SIGNATURES_GP104)
+    } else {
+        (BUNDLE_IMAGE, BUNDLE_SIGNATURES)
+    }
+}
 /// The two records of the bundle of PMU+370 (_nv052066rm, 0x11432e0): tag
 /// 0x12, the boot loader's entry and size, and tag 0x23, its code. The
 /// container holds them as directly selected descriptors.
@@ -241,7 +254,7 @@ const fn pmu() -> Falcon {
 pub fn scratch_bytes(pack: &Pack<'_>) -> Result<usize, Error> {
     let image = [0x26, 0x24, 0x23]
         .into_iter()
-        .filter_map(|tag| flcn::tagged(pack, BUNDLE_IMAGE, tag))
+        .filter_map(|tag| flcn::tagged(pack, bundles(pack).0, tag))
         .map(|record| record.header.decoded_size as usize)
         .max()
         .ok_or(Error::Layout)?;
@@ -255,20 +268,23 @@ pub fn scratch_bytes(pack: &Pack<'_>) -> Result<usize, Error> {
 
 /// Whether the container holds every record `prepare` and `unload` read.
 pub fn records_present(pack: &Pack<'_>) -> bool {
-    [(0x26, 0x1a), (0x24, 0x19)]
-        .into_iter()
-        .all(|(image, layout)| {
-            flcn::tagged(pack, BUNDLE_IMAGE, image).is_some()
-                && flcn::tagged(pack, BUNDLE_IMAGE, layout).is_some()
-        })
-        && [
-            acr_load::HS_TAGS.location,
-            acr_load::HS_TAGS.index,
-            acr_load::HS_TAGS.debug,
-            acr_load::HS_TAGS.production,
-        ]
-        .into_iter()
-        .all(|tag| flcn::tagged(pack, BUNDLE_SIGNATURES, tag).is_some())
+    let (image_bundle, signature_bundle) = bundles(pack);
+    let pairs: &[(u32, u32)] = if image_bundle == BUNDLE_IMAGE_GP104 {
+        &[(0x23, 0x18)]
+    } else {
+        &[(0x26, 0x1a), (0x24, 0x19)]
+    };
+    pairs.iter().all(|&(image, layout)| {
+        flcn::tagged(pack, image_bundle, image).is_some()
+            && flcn::tagged(pack, image_bundle, layout).is_some()
+    }) && [
+        acr_load::HS_TAGS.location,
+        acr_load::HS_TAGS.index,
+        acr_load::HS_TAGS.debug,
+        acr_load::HS_TAGS.production,
+    ]
+    .into_iter()
+    .all(|tag| flcn::tagged(pack, signature_bundle, tag).is_some())
         && pack.descriptor(LOADER_HEADER).is_some()
         && pack.descriptor(LOADER_CODE).is_some()
 }
@@ -293,15 +309,16 @@ pub fn prepare<'a, S: Services>(
         .ok_or(Error::Buffer)?;
     let (scratch, rest) = scratch.split_at_mut(split);
     let debug = io.read32(flcn::REG_10AC08)? >> 20 & 1 != 0;
-    let bytes = flcn::image_tags(pack, BUNDLE_IMAGE, debug)
-        .and_then(|tags| flcn::tagged(pack, BUNDLE_IMAGE, tags.0))
+    let (image_bundle, signature_bundle) = bundles(pack);
+    let bytes = flcn::image_tags(pack, image_bundle, debug)
+        .and_then(|tags| flcn::tagged(pack, image_bundle, tags.0))
         .map(|record| record.header.decoded_size)
         .ok_or(Error::Layout)?;
     Ok(
         match flcn::prepare_tagged(
             pack,
-            BUNDLE_IMAGE,
-            BUNDLE_SIGNATURES,
+            image_bundle,
+            signature_bundle,
             debug,
             acr_load::HS_TAGS,
             workspace,

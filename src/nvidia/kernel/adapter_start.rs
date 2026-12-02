@@ -790,10 +790,15 @@ fn upper_levels(
         }));
         return;
     }
+    let wpr_request = if crate::chip::is_gp104(guard) {
+        placement::WPR_REQUEST_GP104
+    } else {
+        placement::WPR_REQUEST_GV100
+    };
     let mut placed = None;
     if let Some((after, first)) = heap
         .as_ref()
-        .and_then(|model| acr_bringup::place_first(pci, model))
+        .and_then(|model| acr_bringup::place_first(pci, model, wpr_request))
     {
         heap = Some(after);
         placed = Some(first);

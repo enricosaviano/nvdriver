@@ -241,6 +241,13 @@ const DMA_BITS: u32 = 32;
 const PAGE: u64 = 0x1000;
 /// BOOT0 of a GV100 (architecture and implementation in bits 31:20).
 const GV100_BOOT0: u32 = 0x1400_00a1;
+/// The P104-100's BOOT0 (written by the stock driver to 0x87084 at the ACR launch).
+const GP104_BOOT0: u32 = 0x1340_00a1;
+
+/// Whether the loaded container is GP104's (each holds only its chip's records).
+fn gp104_pack(pack: &Pack<'_>) -> bool {
+    pack.descriptor(wpr_blob::gp104::NETLIST).is_some()
+}
 /// Bytes of a WPR region allocation on a GV100.
 const REGION_BYTES: usize = 0xe_0000;
 
@@ -295,13 +302,14 @@ pub(crate) struct Placed {
 pub(crate) fn place_first(
     pci: *mut c_void,
     heap: &placement::InternalHeap<4>,
+    wpr: placement::Request,
 ) -> Option<(placement::InternalHeap<4>, Placed)> {
     let notes = Notes(pci);
     let mut heap = *heap;
     let placed = placement::init_locked(
         &mut heap,
         placement::InitLockedRequests {
-            wpr: Some(placement::WPR_REQUEST_GV100),
+            wpr: Some(wpr),
             wpr_shadow: true,
             pmu_instance_block: true,
             pmu_surface_bytes: Some(pmu_surface_size::GV100_SUPER_SURFACE_BYTES),
@@ -683,7 +691,7 @@ impl acr_load_bar2::Io for AcrIo<'_> {
             _ => None,
         };
         if let Some(region) = region {
-            if shape != placement::WPR_REQUEST_GV100 {
+            if shape != placement::WPR_REQUEST_GV100 && shape != placement::WPR_REQUEST_GP104 {
                 return self.unavailable(SERVICE_MEMORY);
             }
             return Ok(Ok(region.address));
@@ -1535,7 +1543,8 @@ pub(crate) fn run(
         || software.gpu_4de4 & 0xff != 0
         || extra.gpu_e00 != 0
         || software.gpu_cac <= 0x1f
-        || software.gpu_de0 >> 20 != GV100_BOOT0 >> 20
+        || (software.gpu_de0 >> 20 != GV100_BOOT0 >> 20
+            && software.gpu_de0 >> 20 != GP104_BOOT0 >> 20)
         || inputs::gpu_check(extra.check) != Ok((NvStatus::OK, None))
     {
         refuse(UNRESOLVED_GPU_STATE);
@@ -1563,7 +1572,11 @@ pub(crate) fn run(
     // Storage. The sizes come from the container.
     let sizes = pack.as_ref().and_then(|pack| {
         Some((
-            wpr_blob::gv100_scratch_bytes(pack).ok()?,
+            if gp104_pack(pack) {
+                wpr_blob::gp104_scratch_bytes(pack).ok()?
+            } else {
+                wpr_blob::gv100_scratch_bytes(pack).ok()?
+            },
             acr_load::scratch_bytes(pack).ok()?,
             acr_unload::scratch_bytes(pack).ok()?,
         ))
@@ -1660,7 +1673,11 @@ fn compose<'a>(
         )
     };
     Ok(
-        wpr_blob::compose_gv100_into(prepared.pack, used, workspace, scratch, image, composed)
+        if gp104_pack(prepared.pack) {
+            wpr_blob::compose_gp104_into(prepared.pack, used, workspace, scratch, image, composed)
+        } else {
+            wpr_blob::compose_gv100_into(prepared.pack, used, workspace, scratch, image, composed)
+        }
             .ok()
             .map(|()| &*composed),
     )

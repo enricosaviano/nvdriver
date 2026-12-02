@@ -1011,6 +1011,13 @@ pub const WPR_REQUEST_GV100: Request = Request {
     alignment: 0x2_0000,
     small_pages: false,
 };
+/// The GP104 region request: the composed GP104 image is 0x8d000 bytes
+/// (`wpr_blob::compose_gp104_into`), requested as 0xa0000 aligned to 0x20000.
+pub const WPR_REQUEST_GP104: Request = Request {
+    size: 0xa_0000,
+    alignment: 0x2_0000,
+    small_pages: false,
+};
 /// Buffers of one runlist owner (KernelFifo _nv040400rm).
 pub const RUNLIST_BUFFERS: usize = 2;
 

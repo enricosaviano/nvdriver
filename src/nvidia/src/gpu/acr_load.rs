@@ -72,6 +72,19 @@ pub const SEC2_ENGINE: u32 = 0x28c4_0800;
 pub const PMU_BASE: u32 = 0x10_a000;
 /// Bundle of OBJACR+1f0 (_nv016889rm): the HS image of type 1.
 pub const BUNDLE_HS: u32 = 0x114_30c8;
+/// The GP104 HS bundle (OBJACR getter `_nv016888rm`, GV100 `_nv016889rm`):
+/// one image (tag 0x23, layout 0x18) and the same signature tags.
+pub const BUNDLE_HS_GP104: u32 = 0x114_3150;
+
+/// The HS bundle of the chip whose container is loaded: each container holds
+/// only its own chip's records.
+pub fn hs_bundle(pack: &Pack<'_>) -> u32 {
+    if flcn::tagged(pack, BUNDLE_HS_GP104, 0x23).is_some() {
+        BUNDLE_HS_GP104
+    } else {
+        BUNDLE_HS
+    }
+}
 /// Bundle of OBJSEC2+3a0 (_nv055663rm): the HS boot loader.
 pub const BUNDLE_BOOT_LOADER: u32 = 0x114_01d8;
 /// Owner tags stored at +a0 of a descriptor before its allocation.
@@ -631,16 +644,16 @@ fn prepare_image<'a, S: Services>(
     scratch: &'a mut [u8],
 ) -> Result<Result<HsImage<'a>, NvStatus>, Error> {
     let debug = io.read32(flcn::REG_10AC08)? >> 20 & 1 != 0;
-    let bytes = flcn::image_tags(pack, BUNDLE_HS, debug)
-        .and_then(|tags| flcn::tagged(pack, BUNDLE_HS, tags.0))
+    let bundle = hs_bundle(pack);
+    let bytes = flcn::image_tags(pack, bundle, debug)
+        .and_then(|tags| flcn::tagged(pack, bundle, tags.0))
         .map(|record| record.header.decoded_size)
         .ok_or(Error::Layout)?;
-    let prepared = match flcn::prepare_tagged(
-        pack, BUNDLE_HS, BUNDLE_HS, debug, HS_TAGS, workspace, scratch,
-    )? {
-        Ok(prepared) => prepared,
-        Err(status) => return Ok(Err(status)),
-    };
+    let prepared =
+        match flcn::prepare_tagged(pack, bundle, bundle, debug, HS_TAGS, workspace, scratch)? {
+            Ok(prepared) => prepared,
+            Err(status) => return Ok(Err(status)),
+        };
     let debug_fuse = io.read32(flcn::REG_10AC08)? >> 20 & 1 != 0;
     firmware_signature::apply(
         prepared.image,
@@ -1121,18 +1134,23 @@ fn flush_regions<S: Services>(
 /// layout choices and the signature records of the HS bundle, and the two
 /// boot loader records.
 pub fn records_present(pack: &Pack<'_>) -> bool {
-    [
-        0x26,
-        0x1a,
-        0x24,
-        0x19,
-        HS_TAGS.location,
-        HS_TAGS.index,
-        HS_TAGS.debug,
-        HS_TAGS.production,
-    ]
-    .into_iter()
-    .all(|tag| flcn::tagged(pack, BUNDLE_HS, tag).is_some())
+    let bundle = hs_bundle(pack);
+    // GV100 carries a production and a debug image; GP104 one image.
+    let images: &[u32] = if bundle == BUNDLE_HS_GP104 {
+        &[0x23, 0x18]
+    } else {
+        &[0x26, 0x1a, 0x24, 0x19]
+    };
+    images
+        .iter()
+        .copied()
+        .chain([
+            HS_TAGS.location,
+            HS_TAGS.index,
+            HS_TAGS.debug,
+            HS_TAGS.production,
+        ])
+        .all(|tag| flcn::tagged(pack, bundle, tag).is_some())
         && [0x12, 0x23]
             .into_iter()
             .all(|tag| flcn::tagged(pack, BUNDLE_BOOT_LOADER, tag).is_some())
@@ -1144,7 +1162,7 @@ pub fn records_present(pack: &Pack<'_>) -> bool {
 pub fn scratch_bytes(pack: &Pack<'_>) -> Result<usize, Error> {
     let image = [0x26, 0x24, 0x23]
         .into_iter()
-        .filter_map(|tag| flcn::tagged(pack, BUNDLE_HS, tag))
+        .filter_map(|tag| flcn::tagged(pack, hs_bundle(pack), tag))
         .map(|record| record.header.decoded_size as usize)
         .max()
         .ok_or(Error::Layout)?;
