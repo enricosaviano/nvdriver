@@ -56,6 +56,8 @@ pub struct Chip {
     pub grmgr_28b: [u8; 10],
     /// Lpwr+272 (`_nv005803rm`).
     pub lpwr_272: bool,
+    /// The GP104 Graphics bodies (see `gr_load_sequence::Inputs::gp104`).
+    pub gp104: bool,
 }
 
 pub const GV100: Chip = Chip {
@@ -68,6 +70,25 @@ pub const GV100: Chip = Chip {
     base_38: 0xffff_ffff,
     grmgr_28b: [0, 1, 0, 1, 0, 1, 0, 1, 0, 0],
     lpwr_272: true,
+    gp104: false,
+};
+
+/// GP104 (chipHAL 0x1f): GPU+420 is `_nv030622rm` over the table at
+/// 0x5d851a0 (indexes 0x14.. = 6, 6, 4, 5, 1, 4, 0, 6, 3, .., 0x2a = 8);
+/// Graphics+a50 `_nv033224rm` leaves Graphics+188c at 0x400; the
+/// GraphicsManager initializer `_nv005783rm` leaves +28b..+294 clear and the
+/// Lpwr initializer `_nv005803rm` sets +272 (emulated, tools/rea `nvoc`).
+pub const GP104: Chip = Chip {
+    gpcs: 6,
+    grinfo_55c: 4,
+    tpcs_per_gpc: 5,
+    ppcs_per_gpc: 3,
+    tile_capacity: 0x100,
+    gr_188c: 0x400,
+    base_38: 0xffff_ffff,
+    grmgr_28b: [0; 10],
+    lpwr_272: true,
+    gp104: true,
 };
 
 /// The GraphicsManager record (+2b0) fields `_nv034073rm` stores.
@@ -712,6 +733,7 @@ impl Prepared {
     pub fn inputs<'a>(&'a self, chip: &Chip, environment: &Environment<'a>) -> Inputs<'a> {
         let geometry = &self.geometry;
         Inputs {
+            gp104: chip.gp104,
             gpu_911: environment.gpu_911,
             gpu_52fc: environment.gpu_52fc,
             gpu_915: environment.gpu_915,

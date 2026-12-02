@@ -73,6 +73,11 @@ pub struct Buffer {
 /// `_nv033193rm` and `_nv033212rm`, unless stated.
 #[derive(Clone, Copy, Debug)]
 pub struct Inputs<'a> {
+    /// GP104 (chipHAL 0x1f) Graphics bodies instead of GV100's:
+    /// +e80 `_nv032956rm`, +270 `_nv032401rm`, +bc8 `_nv033547rm` (+ef8
+    /// `_nv033076rm` returns 1), +d90 `_nv033073rm`, +ea8 `_nv033418rm`
+    /// (four tile-map words), empty +770/+7c0/+7d0/+7d8/+7e0 and +1230.
+    pub gp104: bool,
     /// GPU+911.
     pub gpu_911: bool,
     /// GPU+52fc: skips the buffer address writes.
@@ -395,7 +400,12 @@ impl<I: Io> Run<'_, '_, I> {
     /// MemorySystem+a78 (`_nv045039rm`) reads 0x100c80.
     fn gpc_mmu(&mut self) -> Step<(), I> {
         let word = self.read(0x100c80)?;
-        self.write(GPC_BROADCAST + 0x880, 0xf300_187f & word)?;
+        let mask = if self.inputs.gp104 {
+            0xf000_187f
+        } else {
+            0xf300_187f
+        };
+        self.write(GPC_BROADCAST + 0x880, mask & word)?;
         self.write(GPC_BROADCAST + 0x890, 0)?; // Graphics+e70 _nv033204rm
         self.write(GPC_BROADCAST + 0x894, 0)
     }
@@ -460,7 +470,13 @@ impl<I: Io> Run<'_, '_, I> {
     fn tile_map(&mut self, total: u32) -> Step<(), I> {
         let map = self.inputs.tile_map;
         let mut entry = 0u32;
-        for word_index in 0..self.inputs.tile_words {
+        // GP104 Graphics+ea8 `_nv033418rm` always writes 0x980..0x98c.
+        let words = if self.inputs.gp104 {
+            4
+        } else {
+            self.inputs.tile_words
+        };
+        for word_index in 0..words {
             let mut word = 0u32;
             for position in 0..8 {
                 // The number of earlier entries of the same owner. At most 96
@@ -614,6 +630,10 @@ impl<I: Io> Run<'_, '_, I> {
     /// `_nv031922rm`, `_nv031915rm`, `_nv031918rm`); +770, +648 and +7f8..+810
     /// are empty.
     fn features(&mut self) -> Step<(), I> {
+        if self.inputs.gp104 {
+            // GP104 binds empty bodies at +770, +7c0, +7d0, +7d8 and +7e0.
+            return Ok(());
+        }
         // (override byte index, FECS word bit, TPC offset, value, mask, line)
         const STEPS: [(usize, u32, u32, u32, u32, u32); 3] = [
             (0, 0x1000, 0x354, 0xff, 0xff, 0x773),
@@ -682,10 +702,16 @@ impl<I: Io> Run<'_, '_, I> {
                 if inputs.three_d && unit < record.graphics_tpc_count {
                     self.write(base + 0x84, ENABLE)?;
                 }
-                self.write(base_tpc + 0x430, 0x403f_0000)?;
-                for half in 0..2 {
-                    self.write(base_tpc + 0x610, 1)?;
-                    self.write(base_tpc + 0x72c + (half << 7), 4)?;
+                if inputs.gp104 {
+                    // +270 _nv032401rm; +bc8 _nv033547rm once (+ef8 is 1).
+                    self.write(base_tpc + 0x430, 0xc000_0000)?;
+                    self.write(base_tpc + 0x64c, 0x105)?;
+                } else {
+                    self.write(base_tpc + 0x430, 0x403f_0000)?;
+                    for half in 0..2 {
+                        self.write(base_tpc + 0x610, 1)?;
+                        self.write(base_tpc + 0x72c + (half << 7), 4)?;
+                    }
                 }
             }
             self.write(base + 0x2c90, 0xffff_ffff)?;
@@ -762,12 +788,18 @@ impl<I: Io> Run<'_, '_, I> {
             self.io.zbc_tables(0).map_err(Error::Unavailable)?;
             result = self.zbc_power()?;
         }
-        // Graphics+d90 _nv033075rm: bits 7:0 of TPC+330 over the Graphics+ef8 count.
-        let word = self.read(TPC_BROADCAST + 0x330)?;
-        self.outputs.grinfo_608 = (word & 0xff) / 2;
-        // Graphics+1230 _nv033717rm(gpu, graphics, 1).
-        let word = self.read(GPC_BROADCAST + 0x8a4)?;
-        self.write(GPC_BROADCAST + 0x8a4, word | 0x300_0000)?;
+        if inputs.gp104 {
+            // Graphics+d90 _nv033073rm: bits 7:0 of TPC+69c; +1230 is empty.
+            let word = self.read(TPC_BROADCAST + 0x69c)?;
+            self.outputs.grinfo_608 = word & 0xff;
+        } else {
+            // Graphics+d90 _nv033075rm: bits 7:0 of TPC+330 over the Graphics+ef8 count.
+            let word = self.read(TPC_BROADCAST + 0x330)?;
+            self.outputs.grinfo_608 = (word & 0xff) / 2;
+            // Graphics+1230 _nv033717rm(gpu, graphics, 1).
+            let word = self.read(GPC_BROADCAST + 0x8a4)?;
+            self.write(GPC_BROADCAST + 0x8a4, word | 0x300_0000)?;
+        }
         self.outputs.grinfo_614 = 0; // Graphics+1400 _nv033448rm
                                      // _nv037825rm: the GV100 function at Graphics+14c8 (_nv033561rm) returns 0x56.
         if inputs.base_38 != 0xffff_ffff {

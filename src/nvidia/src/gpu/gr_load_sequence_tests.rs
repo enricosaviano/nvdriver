@@ -131,6 +131,7 @@ pub(crate) fn inputs<'a>(row: &'a Row, list: &'a [u8]) -> Inputs<'a> {
     let scalar = &row.scalar;
     let flag = |values: &Vec<u64>, index: usize| values[index] != 0;
     Inputs {
+        gp104: false,
         gpu_911: flag(&scalar.gpu, 0),
         gpu_52fc: flag(&scalar.gpu, 1),
         gpu_915: flag(&scalar.gpu, 5),
@@ -598,6 +599,7 @@ fn small<'a>(three_d: bool) -> Inputs<'a> {
         size: 0x10000,
     };
     Inputs {
+        gp104: false,
         gpu_911: true,
         gpu_52fc: false,
         gpu_915: true,

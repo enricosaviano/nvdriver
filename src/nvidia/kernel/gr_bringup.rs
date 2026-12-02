@@ -186,6 +186,14 @@ const IDLE_PENDING: u32 = 0x40_060c;
 const PMC_ENABLE_GRAPHICS: u32 = 0x1000;
 /// The engine descriptor of Graphics instance 0.
 const GRAPHICS_DESCRIPTOR: u32 = 0xd334_df00;
+/// The Graphics chip constants of the GPU whose clock-gating tables are bound.
+fn gr_chip(tables: clock_gating::Tables) -> &'static gr_init::Chip {
+    match tables {
+        clock_gating::Tables::Gp104 => &gr_init::GP104,
+        clock_gating::Tables::Gv100 => &gr_init::GV100,
+    }
+}
+
 /// The descriptor of the netlist record in the container (core `wpr_blob`).
 const NETLIST: u32 = 0x114_8528;
 /// Jtag+108: object creation `_nv006537rm` stores 1 for chip HAL 0x23
@@ -778,7 +786,7 @@ fn run_init(
     bus: &gr_init::Bus,
     prepared: &mut gr_init::Prepared,
 ) -> Result<Result<(), NvStatus>, gr_init::Error<NvStatus>> {
-    prepared.init_locked(io, bus, &gr_init::GV100)
+    prepared.init_locked(io, bus, gr_chip(io.tables))
 }
 #[inline(never)]
 fn run_load(
@@ -878,7 +886,7 @@ impl GrReloadState<'_> {
             observed: Observed::default(),
         };
         self.tables.reset();
-        let inputs = self.prepared.inputs(&gr_init::GV100, self.environment);
+        let inputs = self.prepared.inputs(gr_chip(gr_tables), self.environment);
         matches!(
             run_load(&mut gr_io, &inputs, self.zbc, self.tables),
             Ok(Some(completed)) if completed.loaded.status == NvStatus::OK
@@ -1259,7 +1267,7 @@ fn sequence(
         gpu_926: software.gpu_926,
     };
     {
-        let inputs = prepared.inputs(&gr_init::GV100, &environment);
+        let inputs = prepared.inputs(gr_chip(io.tables), &environment);
         let refusal =
             load::refusal(&inputs).or_else(|| memsys_zbc::refusal(&zbc.config(&inputs), tables, 0));
         if let Some(text) = refusal {
@@ -1310,7 +1318,7 @@ fn sequence(
     io.begin(false);
     let started = crate::clock::LinuxClock.monotonic_ns();
     let loaded = {
-        let inputs = prepared.inputs(&gr_init::GV100, &environment);
+        let inputs = prepared.inputs(gr_chip(io.tables), &environment);
         run_load(io, &inputs, &zbc, tables)
     };
     let elapsed = crate::clock::LinuxClock
@@ -1414,7 +1422,7 @@ fn sequence(
         &gr_unload::Inputs {
             gpcs: prepared.gpcs(),
             three_d: true,
-            gr_188c: gr_init::GV100.gr_188c,
+            gr_188c: gr_init::GV100.gr_188c, // 0x400 on GP104 as well
             gr_1620: true,
             gpu_91d: software.gpu_91d,
             idle,

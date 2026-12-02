@@ -258,6 +258,7 @@ fn small<'a>(three_d: bool) -> Inputs<'a> {
         size: 0x10000,
     };
     Inputs {
+        gp104: false,
         gpu_911: true,
         gpu_52fc: false,
         gpu_915: true,

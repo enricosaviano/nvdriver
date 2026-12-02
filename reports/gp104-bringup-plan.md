@@ -178,3 +178,12 @@ Tooling added 2026-12-02: `tools/vm/gp104/rust_trace.sh <level> <tag>` mmiotrace
   - nvidia_rs alone writes 0x4188a4, 0x418990/0x418994, 0x419b54 and 0x419e20, which are GV100 GR HAL bodies.
   - Stock makes about 3.7k more GR accesses: the netlist bundle loads, the FECS/GPCCS boot and the golden context. This repo does those at levels 8-9.
 - Next: work through the 32 GR HAL deltas (`hal-delta-repo-functions.json`, init `_nv005883rm`) against these divergences, then levels 8 (ACR on SEC2) and 9 (LS PMU/SEC2/FECS/GPCCS + golden context).
+- Update: GP104 Graphics bodies implemented in `gr_load_sequence`:
+  - +e80: mask `0xf000187f`.
+  - +270: `TPC+430=0xc0000000`.
+  - +bc8/+ef8: a single `TPC+64c=0x105`.
+  - +d90: `TPC+69c`.
+  - +ea8: four tile words.
+  - Empty bodies: the features block and +1230.
+
+  `gr_init::GP104` chip constants (GPU+420 `_nv030622rm` table, GraphicsManager/Lpwr initializers emulated). nvidia_rs no longer writes any GR register that stock does not write. The few final values still different (0x404170, 0x404488/0x40448c, 0x418828, 0x419cc0) are rewritten later by stock during the FECS boot and golden-context steps, which are levels 8-9 here.
