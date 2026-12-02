@@ -260,6 +260,16 @@ Follow-up the same day (commit `01de961`):
   - With `LD_LIBRARY_PATH=/usr/local/cuda-12.8/lib64` and NVRTC set to `compute_61`, the suite passes completely (**`passed:true`**) on both drivers, with identical output. It covers cuBLAS, cuBLASLt, cuFFT, cuRAND, NVRTC, graphs, IPC, VMM and UVM managed memory.
   - WMMA is skipped, since sm_61 does not have it.
 
-Next: llama.cpp in the VM, then phase 2 (§6).
+- llama.cpp (ggml-org master `18264f8`, CUDA 12.6, sm_61; `tools/vm/gp104/llama_run.sh`), SmolLM2-135M Q4_K_M, greedy: **output identical to stock** (sha256 prefix `c95e5b2a34ccf290`).
+  - Speed is held back by the boot clocks:
+
+    | test | stock | nvidia_rs |
+    |---|---|---|
+    | pp512 | 13421 t/s | 3259 t/s |
+    | tg128 | 188.2 t/s | 74.6 t/s |
+
+  - See `reports/gp104-perf-rea/README.md`.
+
+Next: Pascal perf/clk/volt state load through the PMU (`reports/gp104-perf-rea/`), then phase 2 (§6).
 
 Testing note: `make modules` must run on the test host after each rsync. A module built on the dev box (another kernel) fails in the VM with "disagrees about version of symbol module_layout".
