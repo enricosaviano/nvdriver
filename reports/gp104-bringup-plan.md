@@ -231,3 +231,28 @@ The last blocker was the PMU command queue: GP104 binds `_nv052160rm`, with comm
 Upstream v0.2.0 is merged (Wave 7B Pascal runtime pieces).
 
 Next: the runtime (`runtime_engines=1`), then nvidia-smi and the CUDA PTX vadd in the VM.
+
+### 2026-12-02: runtime, cuInit and the first CUDA kernel pass on the P104-100
+
+Commits `f9ae6c8`, `11ca7b6`, `37e5fc1`, `4e7cc0f`, `d049a4d`. Modparams: `legacy_staged=1 driver_version=580.196.11`, `runtime_engines=1`.
+
+- Runtime hold: nvidia-smi lists the GPU. `cuInit` succeeds (ECC/NVLink/bus/FB/GR info, GP104 class list of 96 classes = stock).
+- Pascal live engine mode: no GV100 CE scrubber, IRQ chain or BAR1 extension; internal USERD channels.
+- Host `[O]`/`[A]`:
+  - CCSR enable `|0x400` (`_nv040207rm`).
+  - 8-byte runlist entries.
+  - PTOP runlists: GR/LCE0/LCE1 → 0, LCE2 → 5, SEC2 → 3, LCE3 → 6.
+  - `NV_PFIFO_BAR1_BASE` (0x2254) = `0x10000000 | BAR1 VA >> 12` of the USERD window.
+- RAMFC on GP10x: FORMATS 0x9c = 0x100 (`_nv028000rm`, Pascal HAL slot) `[A]`. There is no Volta CONFIG bit 12, TARGET CE-valid, VEID or method buffer; HCE_CTRL 0x20 and CONFIG 0x100 match the stock trace `[O]`. Before this fix PBDMA0 stopped with PBENTRY (intr_0 bit 18) on the GR channel and libcuda spun on 0x20801702.
+- **`cuda_vadd_ptx`: n=1048576, mismatches=0, PASS**, clean unload `[G]`.
+
+Known differences still open:
+- Stock RAMFC also writes 0x000 = 0x24 and 0x014 = 0x14 (GP_PUT/GP_GET slots); the source function is not yet found in REA. Ours writes 0.
+- Global SM order slots 7+, client handle numbering, 0x1f0 bit 3, sliStatus.
+- BAR1 identity covers 128 MiB.
+- No VRAM scrubbing on Pascal.
+- Replayable fault buffer (0x2a70..0x2a80) not programmed.
+
+Next: CUDA parity suite / llama.cpp in the VM, then phase 2 (§6).
+
+Testing note: `make modules` must run on the test host after each rsync. A module built on the dev box (another kernel) fails in the VM with "disagrees about version of symbol module_layout".

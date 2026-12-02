@@ -4,7 +4,12 @@ Written 2026-11-23 UTC for an agent taking over; updated **2026-11-24 07:00 UTC*
 of every step, is preserved unchanged as `reports/HANDOFF-history-through-2026-11-20.md`. This
 file is the current entry point; go to the history file for detail on any item.
 
-## 0. Latest status (2026-12-01 19:46 UTC)
+## 0. GP104 / P104-100 branch `gp104-bringup` (2026-12-02)
+
+- The P104-100 (GP104, 8 GB) on the test host runs through a VFIO VM with `legacy_staged=1 driver_version=580.196.11`. Staged bring-up L1–L9, runtime, nvidia-smi, `cuInit` and **`cuda_vadd_ptx` PASS** (commit `d049a4d`).
+- Details, evidence and open differences: `reports/gp104-bringup-plan.md` §8.
+
+## 0a. Latest status (2026-12-01 19:46 UTC)
 
 - **PROACTIVE ROUND 2 100% PARITY PORT COMPLETE (`Wave 6 -> Wave 7 -> Wave 8 -> Wave 9`), GROUNDED STRICTLY IN REA (`nv-kernel.o_binary` 580.178.04 + `captures/golden/stock-620.73.04.json`) & VERIFIED WITH FULL VALIDATION GATES (`1,075` `nv-rs-core` tests + `2` `nv-rs-abi` + `1/1` `stock_capture_controls` with **0 open gaps**, `clippy -D warnings`, `IBT=0` & `IBT=1` `make modules` + `check_kernel_module.py` `largest_stack: 1016` / `0` GOT / `0` `memcpy` / `0` SIMD / `0` naked-ret / `0` bare-indirect, `18/18` `test_gate_cases.py`, and QEMU EDU non-IOMMU + `--iommu`):**
   - **Wave 6 (`e83dd0e`):** Live hardware channel teardown (`detach_full`/`gpu_release_full` with `&mut LIVE_ENGINES` on `/dev/nvidiaN` close & PCI remove); 3 kernel hot-unplug/unregister UAF fixes (`rmapi_node.c` `runtime_start_users` drain + `nv_rs_rmapi_mmap` IO lease pin, `hwmon_adapter.c` unregister-before-slot-release); Issue `#18` single-SXM2 GV100 PCE2LCE topology wiring (`nvlink_is_fused_off` + `select_gv100_pce2lce_topology`, reprogrammed after peer discovery); `0x2080_3801` GRMGR hijack fix & `video_memory` reply staging; live BAR0 GV100 FBPA ECC polling (`0x900000 + i*0x4000 + {0x478, 0x480, 0x488}`) feeding `0x2080b400`/`0x2080b402`/`0xc3e10101` (`_nv029277rm` exact 1552 B layout) + `signal_hbm_instability()`, `HbmSession` + `HbmAutoBackoff` integration, truthful telemetry (no fabricated power/InfoROM/non-GV100 short-name), and clean `/proc/driver/nvidia` co-load handling.
