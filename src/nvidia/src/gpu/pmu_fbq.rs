@@ -55,6 +55,12 @@ pub const BUILD_FIELDS: [u32; 2] = [0x1_0624, 0x1_0634];
 pub const BUILD_FIELD_BYTES: usize = 0x10;
 pub const HPQ_HEAD: u32 = 0x10_a800;
 pub const LPQ_HEAD: u32 = 0x10_a804;
+/// GP104 command-queue heads: PMU+? `_nv052160rm` (GV100 `_nv052162rm`)
+/// configures head registers 0x10a4a0 + 4 n and tails 0x10a4b0 + 4 n; the
+/// message queue registers are GV100's (0x10a4c8, 0x10a4cc). [O] the stock
+/// driver posts its first command with 0x10a4a4 (the low-priority queue).
+pub const GP104_HPQ_HEAD: u32 = 0x10_a4a0;
+pub const GP104_LPQ_HEAD: u32 = 0x10_a4a4;
 pub const MSGQ_HEAD: u32 = 0x10_a4c8;
 pub const MSGQ_TAIL: u32 = 0x10_a4cc;
 pub const INIT_MESSAGE_BYTES: usize = 0x3c;
@@ -332,6 +338,11 @@ struct Pending {
 }
 
 pub struct Transport {
+    /// Command-queue head registers (high, low); GV100 by default.
+    pub heads: (u32, u32),
+    /// Diagnostic only: the site of the last `INVALID_STATE` this transport
+    /// returned (0: none). Not original state.
+    pub fault: u16,
     memory: Option<CommandMemory>,
     ready: bool,
     failed: bool,
@@ -361,6 +372,8 @@ pub struct Transport {
 impl Default for Transport {
     fn default() -> Self {
         Self {
+            heads: (HPQ_HEAD, LPQ_HEAD),
+            fault: 0,
             memory: None,
             ready: false,
             failed: false,
@@ -381,6 +394,18 @@ impl Default for Transport {
 }
 
 impl Transport {
+    /// The command-queue head register of `queue` for this transport.
+    fn head(&self, queue: Queue) -> u32 {
+        match queue {
+            Queue::High => self.heads.0,
+            Queue::Low => self.heads.1,
+        }
+    }
+
+    fn fail_at(&mut self, site: u16) -> NvStatus {
+        self.fault = site;
+        INVALID_STATE
+    }
     pub fn is_ready(&self) -> bool {
         self.ready
     }
@@ -408,17 +433,17 @@ impl Transport {
     /// The first message: _nv052433rm with the PMU not yet initialised.
     pub fn receive_init<S: Io>(&mut self, io: &mut S) -> Result<NvStatus, NvStatus> {
         if self.ready || self.failed {
-            return Err(INVALID_STATE);
+            return Err(self.fail_at(1));
         }
         let tail = io.read32(MSGQ_TAIL)?;
         if tail != 0 {
-            return Ok(INVALID_STATE);
+            return Ok(self.fail_at(2));
         }
         let mut bytes = [0u8; INIT_MESSAGE_BYTES];
         io.surface_read(MSGQ_OFFSET, &mut bytes)?;
         self.message[..INIT_MESSAGE_BYTES].copy_from_slice(&bytes);
         let Some(message) = InitMessage::parse(&bytes) else {
-            return Ok(INVALID_STATE);
+            return Ok(self.fail_at(3));
         };
         io.write32(MSGQ_TAIL, tail + 1)?;
         let status = firmware_status(message.status);
@@ -475,12 +500,12 @@ impl Transport {
                 return Ok(());
             }
             if taken_messages >= RECEIVE_LIMIT {
-                return Err(INVALID_STATE);
+                return Err(self.fail_at(4));
             }
             taken_messages += 1;
             let position = io.read32(MSGQ_TAIL)?;
             if position >= ELEMENTS {
-                return Err(INVALID_STATE);
+                return Err(self.fail_at(5));
             }
             io.read32(MSGQ_HEAD)?;
             let mut element = [0u8; MESSAGE_ELEMENT as usize];
@@ -544,10 +569,12 @@ impl Transport {
             } else {
                 // A caller's buffer shorter than the pending request is a
                 // refusal, never an index past its end.
-                let target = reply.get_mut(..pending.bytes).ok_or(INVALID_STATE)?;
+                let Some(target) = reply.get_mut(..pending.bytes) else {
+                    return Err(self.fail_at(10));
+                };
                 io.surface_read(source, target)?;
             }
-            io.read32(pending.queue.head())?;
+            io.read32(self.head(pending.queue))?;
             if let Some(memory) = self.memory.as_mut() {
                 memory
                     .release(u32::from(pending.heap_offset))
@@ -627,7 +654,7 @@ impl Transport {
         scratch_bytes: usize,
     ) -> Result<NvStatus, NvStatus> {
         if self.failed {
-            return Err(INVALID_STATE);
+            return Err(self.fail_at(7));
         }
         if request.len() < 0x10 {
             return Err(NvStatus::INVALID_ARGUMENT);
@@ -653,22 +680,26 @@ impl Transport {
         }
         let memory = self.memory.as_mut().ok_or(NOT_SUPPORTED)?;
         let heap_offset = match memory.allocate(heap_bytes as u16) {
-            Allocation::Allocated { offset } => u16::try_from(offset).map_err(|_| INVALID_STATE)?,
+            Allocation::Allocated { offset } => match u16::try_from(offset) {
+                Ok(offset) => offset,
+                Err(_) => return Err(self.fail_at(11)),
+            },
             _ => return Err(NOT_SUPPORTED),
         };
         self.last_sequence = sequence;
-        let index = io.read32(queue.head())?;
-        io.read32(queue.head())?;
-        io.read32(queue.head())?;
+        let head = self.head(queue);
+        let index = io.read32(head)?;
+        io.read32(head)?;
+        io.read32(head)?;
         if index >= ELEMENTS {
-            return Err(INVALID_STATE);
+            return Err(self.fail_at(8));
         }
         let (header, _) =
             command_header_with_scratch(index, heap_offset, sequence, request, scratch_bytes)
                 .ok_or(INVALID_STATE)?;
         io.surface_write_command(queue.offset() + index * COMMAND_ELEMENT, &header, request)?;
         io.bus_flush()?;
-        io.write32(queue.head(), (index + 1) % ELEMENTS)?;
+        io.write32(head, (index + 1) % ELEMENTS)?;
         self.pending = Some(Pending {
             queue,
             sequence,

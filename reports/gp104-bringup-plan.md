@@ -217,3 +217,17 @@ Open:
 Next:
 1. Add notes inside `pmu_fbq::execute_with_scratch` to find which `INVALID_STATE` branch fires. Candidates: the INIT message's command-memory window or the element count, which GP104's PMU RTOS reports differently.
 2. Decode the stock commands from the reconstructed framebuffer: `trace_vram.py` events between 9.979 s and 10.012 s, command queue surface near 0x1fee48000.
+
+### 2026-12-02: level 9 completes; the full staged first open runs on the P104-100
+
+`bringup=9` reaches stage `0x90000` with every step done (`504d0004=0x1ff`):
+- The PMU LS RTOS boots (INIT status 0).
+- The ACR region request succeeds, and the PMU's bootstrap requests for SEC2, FECS and GPCCS return 0.
+- OBJSEC2 Load succeeds and the golden-context sizes are read back.
+- Graphics, SEC2/PMU unload and cleanup all return 0.
+
+The last blocker was the PMU command queue: GP104 binds `_nv052160rm`, with command-queue heads at 0x10a4a0 + 4 n and tails at 0x10a4b0 + 4 n. GV100 binds `_nv052162rm` (0x10a800/0x10a820). `pmu_fbq::Transport::heads` now carries the chip's registers.
+
+Upstream v0.2.0 is merged (Wave 7B Pascal runtime pieces).
+
+Next: the runtime (`runtime_engines=1`), then nvidia-smi and the CUDA PTX vadd in the VM.

@@ -180,6 +180,8 @@ const NOTE_TRANSPORT: u32 = 0x504d_0026;
 /// Plus the Falcon id: the status of the request to the PMU (`_nv043191rm`),
 /// or 0x8000_0000 with a provider status.
 const NOTE_REQUEST: u32 = 0x504d_0030;
+/// Diagnostic: `pmu_fbq::Transport::fault` after a failed request.
+const NOTE_FBQ_FAULT: u32 = 0x504d_00f0;
 /// OBJSEC2 Load: status, or 0x8000_0000 with a provider status.
 const NOTE_SEC2_STATUS: u32 = 0x504d_0040;
 /// `_nv033633rm`: status, or 0x8000_0000 with a provider status.
@@ -1055,6 +1057,10 @@ impl ls::Io for PmuIo<'_, '_> {
         self.parts
             .notes
             .note(NOTE_REQUEST + (falcon & 0xf), status_code(result));
+        if result != Ok(NvStatus::OK) {
+            let fault = field!(self, transport).fault;
+            self.parts.notes.note(NOTE_FBQ_FAULT, u32::from(fault));
+        }
         // The original logs a failed request and starts the Falcon all the
         // same. This level does not start a Falcon the PMU did not report
         // as bootstrapped: the failure ends the start as a provider failure.
@@ -1966,6 +1972,13 @@ fn init_locked(registers: &mut LockedGpuRegisters, parts: &mut Parts<'_>) -> boo
     let (persist, fixed, plan) = (parts.persist, parts.fixed, parts.plan);
     // Nothing reads the state before this.
     unsafe { Persist::initialise(persist.as_ptr(), 0) };
+    if crate::chip::is_gp104(registers) {
+        // GP104 binds _nv052160rm: command-queue heads at 0x10a4a0 + 4 n.
+        unsafe {
+            (*persist.as_ptr()).transport.heads =
+                (pmu_fbq::GP104_HPQ_HEAD, pmu_fbq::GP104_LPQ_HEAD);
+        }
+    }
     let mut io = PmuIo { registers, parts };
     // KernelFifo+170 (core `gr_fecs_start::subcontext_count`): the original
     // reads it once, before the FIFO load, and keeps the value.
