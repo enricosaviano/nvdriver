@@ -70,7 +70,11 @@ int ioctl(int fd, unsigned long req, ...) {
         uint32_t *w = arg;
         uint64_t parms = *(uint64_t *)(w + 4);
         fprintf(out, "ALLOC 0x%x sz 0x%x rc %d st 0x%x :", w[3], w[8], rc, w[10]);
-        dump((const uint8_t *)(uintptr_t)parms, w[8]);
+        // memory classes are passed with paramsSize 0: NV_MEMORY_ALLOCATION_PARAMS (attr +0x18,
+        // attr2 +0x1c, size +0x38, offset +0x48)
+        uint32_t n = w[8];
+        if (!n && (w[3] == 0x40 || w[3] == 0x3e || w[3] == 0x41)) n = 0x80;
+        dump((const uint8_t *)(uintptr_t)parms, n);
     } else if (nr == 0x2b && arg) {
         nv_rm_alloc_t *a = arg;
         fprintf(out, "ALLOC 0x%x sz 0x%x rc %d st 0x%x :", a->hClass, a->paramsSize, rc, a->status);

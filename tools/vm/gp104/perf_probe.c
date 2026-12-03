@@ -110,7 +110,8 @@ int main(void) {
     C(cuModuleGetFunction(&fg, mod, "rand_gather"));
     C(cuModuleGetFunction(&fpf, mod, "pat_fill")); C(cuModuleGetFunction(&fpc, mod, "pat_check"));
     C(cuEventCreate(&a, 0)); C(cuEventCreate(&b, 0));
-    const size_t sz = 256u << 20; unsigned n = (unsigned)(sz / 4);
+    const char *mb = getenv("PROBE_MB");  // buffer size per array (x, y), default 256 MiB
+    const size_t sz = (size_t)(mb ? atoi(mb) : 256) << 20; unsigned n = (unsigned)(sz / 4);
     CUdeviceptr x, y, o;
     C(cuMemAlloc_v2(&x, sz)); C(cuMemAlloc_v2(&y, sz)); C(cuMemAlloc_v2(&o, 15 * 64 * 256 * 4));
     C(cuMemsetD32_v2(x, 0x3f800000, n)); C(cuCtxSynchronize());
@@ -151,8 +152,8 @@ int main(void) {
     C(cuLaunchKernel(fc, 15 * 64, 1, 1, 256, 1, 1, 0, 0, pc, 0)); C(cuCtxSynchronize());
     C(cuMemcpyDtoH_v2(cr, o, 24));
     double sm_mhz = cr[0] ? 1e3 * (double)cr[1] / (double)cr[0] : 0;
-    // Random 4-byte loads over the 256 MiB buffer (TLB / DRAM page behaviour).
-    unsigned gmask = n - 1, giters = 256; void *pg[] = {&x, &y, &gmask, &giters};
+    // Random 4-byte loads over the largest power-of-two prefix of x (TLB / DRAM page behaviour).
+    unsigned gmask = (1u << (31 - __builtin_clz(n))) - 1, giters = 256; void *pg[] = {&x, &y, &gmask, &giters};
     C(cuLaunchKernel(fg, 15 * 64, 1, 1, 256, 1, 1, 0, 0, pg, 0)); C(cuCtxSynchronize());
     C(cuEventRecord(a, 0));
     C(cuLaunchKernel(fg, 15 * 64, 1, 1, 256, 1, 1, 0, 0, pg, 0));
@@ -160,10 +161,14 @@ int main(void) {
     double gloads = (double)giters * 15 * 64 * 256 / (ms * 1e3);
     // PCIe: 32 MiB pinned host buffer, 4 copies each way.
     void *hb; size_t hs = 32u << 20; double t0, h2d, d2h;
+    // pageable 513 KiB D2H, as llama.cpp copies a Llama-3 logits row per token
+    size_t ls = 128256 * 4; void *pb = malloc(ls); double dpage;
+    C(cuMemcpyDtoH_v2(pb, x, ls));
+    t0 = now_s(); for (int i = 0; i < 200; i++) C(cuMemcpyDtoH_v2(pb, x, ls)); dpage = (now_s() - t0) / 200 * 1e6;
     C(cuMemAllocHost_v2(&hb, hs)); C(cuMemcpyHtoD_v2(x, hb, hs));
     t0 = now_s(); for (int i = 0; i < 4; i++) C(cuMemcpyHtoD_v2(x, hb, hs)); h2d = 4.0 * hs / (now_s() - t0) / 1e9;
     t0 = now_s(); for (int i = 0; i < 4; i++) C(cuMemcpyDtoH_v2(hb, x, hs)); d2h = 4.0 * hs / (now_s() - t0) / 1e9;
-    printf("{\"d2d_GBps\":%.1f,\"kernel_rw_GBps\":%.1f,\"fma_GFLOPS\":%.0f,\"sm_MHz\":%.0f,\"clk_window_ms\":%.0f,\"rand_Mloads_s\":%.0f,\"vram_errors\":%u,\"h2d_GBps\":%.2f,\"d2h_GBps\":%.2f}\n",
-           d2d, kbw, gflops, sm_mhz, cr[0] / 1e6, gloads, errs, h2d, d2h);
+    printf("{\"d2d_GBps\":%.1f,\"kernel_rw_GBps\":%.1f,\"fma_GFLOPS\":%.0f,\"sm_MHz\":%.0f,\"clk_window_ms\":%.0f,\"rand_Mloads_s\":%.0f,\"vram_errors\":%u,\"h2d_GBps\":%.2f,\"d2h_GBps\":%.2f,\"d2h_513k_pageable_us\":%.0f}\n",
+           d2d, kbw, gflops, sm_mhz, cr[0] / 1e6, gloads, errs, h2d, d2h, dpage);
     return 0;
 }

@@ -143,6 +143,33 @@ the link stays at 2.5 GT/s; LnkCap/LnkCap2 stay Gen1-only and the 0x880a8 target
 limit is in the read-only link capability (board strap / fuse), not in software. GPU healthy
 throughout (no bus loss, perf unchanged). Not pursued further.
 
+## OC +250/+1100 and smp-6 benchmarks (2026-12-03)
+
+Stock NVML scan (`tools/vm/gp104/oc_scan.sh`, load + perf_probe per step) `[O]`: +250/+1100 and
++300/+1300 stable (SM 2138 / 2176 MHz, MCLK 5556 / 5643 MHz, VRAM check clean); +350/+1500
+CUDA error 700; +400/+1700 hung the VM. The profile now carries +250/+1100 (one step of margin),
+recorded as `mmiotrace-stock-oc3.txt` / `pmu-stream-oc3.json`; build args in
+`target/gp104/oc3-args.txt` on the test host (tune 105-150, OC boost 151-174 = GPC2CLK 4252 MHz at
+1050 mV, OC cool 159-166 = 3898 MHz at 912.5 mV, OC P8 190-202, OC P0 205-220 without 206/207).
+nvidia_rs `gp104_oc=1` `[G]`: D2D 318 GB/s, SM 2101 MHz, FMA 7.2-7.3 TFLOPS, VRAM check clean,
+P8 cycle fine.
+
+Benchmarks with `--smp 6` (all six FX-6300 cores; earlier runs used 2):
+
+| | stock | nvidia_rs default | nvidia_rs `gp104_oc=1` |
+|---|---|---|---|
+| SmolLM2-135M pp512 | 13387 ± 361 | 12824 | **14082** |
+| SmolLM2-135M tg128 | 193.9 | 198.7 | **204.5** |
+| Llama-3.2-3B Q4_K_M pp512 | 1337 | 1331 | **1482** |
+| Llama-3.2-3B Q4_K_M tg128 | **75.2** | 66.4–66.9 | 72.8 |
+
+Open: 3B decode is 12 % slower than stock at identical clocks (GPCPLL, VID 0x7a, MCLK 5005 read
+from BAR0 during decode; stock draws 176 W). Ruled out: CPU (one spinning llama thread on both,
+no driver thread busy), governor/thermal steps, CUDA graphs (same gap on and off), the pageable
+logits copy (716 vs 721-741 µs), UVM mapping page size (weights 960 x 2 MiB PTEs), allocation
+attributes and kind (identical requests and results), PCIe. Isolated q4_K mat-vec
+(test-backend-ops n=1) was at parity. Next: per-op timing of the 3B decode graph, stock vs ours.
+
 ## Measured before the replay `[G]` vs `[O]`
 
 `tools/vm/gp104/perf_probe.c` in the VFIO VM, P104-100, 2026-12-02:
