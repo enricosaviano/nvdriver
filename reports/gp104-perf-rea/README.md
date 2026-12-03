@@ -104,6 +104,13 @@ python3 tools/vm/gp104/make_perf_profile.py target/gp104/pmu-stream.json target/
   --oc-boost=$O:150-173 --oc-boost=$O:279-286 --oc-cool=$O:158-165 --oc-down=$O:197-209 \
   --oc-up=$O:247-262 --skip-cmds=248,249
 ```
+Bandwidth-bound check (Llama-3.2-3B-Instruct Q4_K_M, 1.87 GiB, `tools/vm/gp104/bench3b.sh`) `[G]`:
+default pp512 1327.97 ± 2.45, tg128 67.11 ± 0.02; `gp104_oc=1` pp512 1382.89 ± 4.18 (+4.1 %),
+tg128 69.62 ± 0.01 (+3.7 % for +5.2 % D2D and +4 % SM). tg128 streams the weights at about
+1.87 GiB × 67/s ≈ 135 GB/s, 47 % of the measured D2D: the Q4_K mat-vec kernels, not DRAM
+row timings, set the token rate. Tighter GDDR5X timings would gain at most a few percent on
+LLM decode, so they are not pursued (they would help random-access loads, `rand_Mloads_s`).
+
 Open: other offsets need either another stock recording or REA of the CLK_DOMAIN / VF
 offset fields and of the SEQ script builder; GDDR5X timing tightening not started.
 
