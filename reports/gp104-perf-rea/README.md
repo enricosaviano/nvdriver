@@ -54,6 +54,59 @@ carries four recorded perf steps as sections (stock `mmiotrace-stock-boost.txt` 
 - #286–#288 (CLK f0a, PMGR f02, THERM f02) are left out of P0: they belong to stock's state
   reload after a reopen, and PMGR f02 makes the transport fail when sent at runtime.
 
+## Overclock and power limit (`gp104_oc=1`, 2026-12-03)
+
+Stock under NVML in the VM (`tools/vm/gp104/oc_set.c`, `oc_trace.sh`, trace
+`target/gp104/mmiotrace-stock-oc2.txt`, split `pmu-stream-oc2.json`) `[O]`:
+`nvmlDeviceSetPowerManagementLimit(217000)`, `SetGpcClkVfOffset(+100)`, `SetMemClkVfOffset(+500)`.
+- Power limit: one PMGR BOARDOBJGRP set (#105, unit 0x18). The policy payload at
+  super-surface 0x1c158: min 90000, max 217000, rated 180000, limits at 0x1c170/74/7c.
+- GPC offset: CLK/PERF BOARDOBJGRP sets plus a perf change (#106–#126). Memory offset: same plus
+  a SEQ switch to MCLK 5255 MHz (#127–#149). Top boost step becomes GPC2CLK 3974 MHz
+  (SM 1987) at 1062.5 mV.
+- Editing the clock in the boost request alone does nothing (`--gpc2clk`): the PMU clamps to
+  the VF curve. The offsets live in the CLK boardobj tables.
+- Stock right after the offset: D2D 282 GB/s. After a P8 → P0 cycle: 302.8 GB/s. The
+  direct switch keeps the 5005 MHz training; the SEQ switch from P8 retrains.
+
+Profile sections 5–9 (tune, OC boost, OC cool, OC P8, OC P0) from `pmu-stream-oc2.json`:
+
+| section | commands |
+|---|---|
+| 5 tune | #105–#149 |
+| 6 OC boost | #150–#173, #279–#286 |
+| 7 OC cool | #158–#165 (GPC2CLK 3898 MHz at 1012.5 mV) |
+| 8 OC P8 | #197–#209 |
+| 9 OC P0 | #247–#262 without #248–#249 (unit 3 func 5 returns 0x56 at runtime) |
+
+With `gp104_oc=1` the driver runs, after the load: tune, OC P8, OC P0, OC boost; the governor
+then uses sections 6–9. `[G]`, P104-100 VM:
+
+| | stock | nvidia_rs default | nvidia_rs `gp104_oc=1` |
+|---|---|---|---|
+| D2D | 277–287 GB/s | 286–288 | **301–302** |
+| kernel r+w | 273 | 271 | **285** |
+| SM clock | 1880 boosted | 1886 | **1974** |
+| FMA | 5.2–6.5 TFLOPS | 6.5 | **6.8–6.9** |
+| random loads | 2249 M/s | 2247 | **2371** |
+| llama pp512 | 13045 | 12879 | **13332** |
+| llama tg128 | 188–198.5 | 191–206 | 195.7 (run-to-run spread ±8) |
+
+VRAM pattern check (`perf_probe` `vram_errors`) 0 in every run, through a P8 cycle; llama
+greedy output identical (sha c95e5b2a34ccf290). Default stays `gp104_oc=0`.
+
+Build command (installed on the test host as gp104.fw, sha256 8828bd9f…):
+```
+O=target/gp104/pmu-stream-oc2.json; B=target/gp104/pmu-stream-boost.json
+python3 tools/vm/gp104/make_perf_profile.py target/gp104/pmu-stream.json target/gp104/gp104.fw.orig out.fw \
+  --pre-trace=target/gp104/mmiotrace-stock-cuda.txt --boost=$B:105-128 --boost=$B:314-321 \
+  --cool=$B:306-313 --down=$B:176-188 --up=$B:273-285 --up=$B:289-302 --tune=$O:105-149 \
+  --oc-boost=$O:150-173 --oc-boost=$O:279-286 --oc-cool=$O:158-165 --oc-down=$O:197-209 \
+  --oc-up=$O:247-262 --skip-cmds=248,249
+```
+Open: other offsets need either another stock recording or REA of the CLK_DOMAIN / VF
+offset fields and of the SEQ script builder; GDDR5X timing tightening not started.
+
 ## Measured before the replay `[G]` vs `[O]`
 
 `tools/vm/gp104/perf_probe.c` in the VFIO VM, P104-100, 2026-12-02:

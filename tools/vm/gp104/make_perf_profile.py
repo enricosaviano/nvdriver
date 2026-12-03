@@ -19,6 +19,8 @@ Usage: make_perf_profile.py <pmu-stream.json> <gp104.fw in> <gp104.fw out> [--li
        [--boost|--cool|--down|--up=<stream.json>:<first>-<last>]  (perf-step sections 1-4:
         top GPU-boost step, thermal fallback step, P0->P8, P8->P0; repeatable)
        [--pre-trace=<stock mmiotrace>]  (prepend RM's FB pad/VREF bank writes made before the PMU)
+       [--tune|--oc-boost|--oc-cool|--oc-down|--oc-up=<stream.json>:<a>-<b>]  (sections 5-9:
+        stock's NVML overclock settings and the overclocked perf steps, used with gp104_oc=1)
        [--gpc2clk=<kHz>]  (overclock: replace the top boost step's GPC2CLK 3796000 kHz in the
         boost-section CLK f0b / PERF f0a requests; the voltage stays 1062.5 mV)
        [--power-limit=<mW>]  (replace the 180000 mW power-policy limits in #9's PMGR payload;
@@ -210,7 +212,8 @@ def main():
     trace = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--pre-trace=")), None)
     # Sections (perf_profile::SECTION_*): --boost / --cool / --down / --up=<stream.json>:<a>-<b>,
     # repeatable; each appends recorded perf-change commands to that section.
-    names = {"--boost=": 1, "--cool=": 2, "--down=": 3, "--up=": 4}
+    names = {"--boost=": 1, "--cool=": 2, "--down=": 3, "--up=": 4, "--tune=": 5,
+             "--oc-boost=": 6, "--oc-cool=": 7, "--oc-down=": 8, "--oc-up=": 9}
     sections = {}
     for a in sys.argv:
         for prefix, sid in names.items():

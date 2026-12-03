@@ -288,3 +288,10 @@ Open:
 - Governor done (next commit): thermal boost/cool steps and P8 when idle, see `reports/gp104-perf-rea/README.md`. Modparams `gp104_hot_c` (83), `gp104_idle_s` (10).
 - The profile is a board recording. The REA-derived builders (VBIOS perf/clk/volt tables → BOARDOBJ payloads, SEQ script generation) replace it per AGENTS §1.
 - pp512 remains ~2 % below stock with the same SM clock.
+
+### 2026-12-03: opt-in overclock and power limit
+
+`gp104_oc=1` replays stock's NVML overclock (power limit 217 W, GPC +100 MHz, memory +500 MHz,
+`[O]` `mmiotrace-stock-oc2.txt`) as profile sections 5–9. P104-100 `[G]`: D2D 302 GB/s, SM
+1974 MHz, llama pp512 13332 vs stock 13045, VRAM check clean. Details:
+`reports/gp104-perf-rea/README.md`.

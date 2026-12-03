@@ -38,6 +38,21 @@ pub const SECTION_COOL: u32 = 2;
 pub const SECTION_DOWN: u32 = 3;
 /// P8 -> P0 base; a boost section follows it.
 pub const SECTION_UP: u32 = 4;
+/// Overclock settings ([O] stock under NVML: power limit 217 W, GPC +100 MHz, memory +500 MHz):
+/// the PMGR / CLK / PERF BOARDOBJGRP sets and perf changes RM sends for them, replayed once
+/// after the load. Sections 6..9 are the overclocked boost / cool / P8 / P0 steps.
+pub const SECTION_TUNE: u32 = 5;
+const OC_BASE: u32 = SECTION_TUNE;
+
+/// The section to run for perf step `section` (1..=4): its overclocked variant (6..=9) when
+/// `oc` is set.
+pub const fn step_section(section: u32, oc: bool) -> u32 {
+    if oc && section >= SECTION_BOOST && section <= SECTION_UP {
+        section + OC_BASE
+    } else {
+        section
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -398,6 +413,10 @@ mod tests {
         assert_eq!(w(&mut p.section(SECTION_COOL)), [3]);
         assert_eq!(w(&mut p.section(7)), Vec::<u32>::new());
         assert!(p.has_section(SECTION_COOL) && !p.has_section(7));
+        assert_eq!(step_section(SECTION_BOOST, true), 6);
+        assert_eq!(step_section(SECTION_UP, true), 9);
+        assert_eq!(step_section(SECTION_DOWN, false), SECTION_DOWN);
+        assert_eq!(step_section(SECTION_TUNE, true), SECTION_TUNE);
     }
 
     #[test]

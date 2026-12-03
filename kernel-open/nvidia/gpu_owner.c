@@ -158,13 +158,19 @@ u32 nv_rs_gp104_idle_s(void) { return gp104_idle_s; }
 static unsigned int gp104_hot_c = 83;
 module_param(gp104_hot_c, uint, 0644);
 MODULE_PARM_DESC(gp104_hot_c, "GP104: GPU temperature (C) at which the top boost step gives way to the lower one (back below hot-8)");
+static unsigned int gp104_oc = 0;
+module_param(gp104_oc, uint, 0444);
+MODULE_PARM_DESC(gp104_oc, "GP104: overclock with the recorded stock settings (power limit 217 W, GPC +100 MHz, memory +500 MHz); needs the TUNE section in gp104.fw (0=off, 1=on)");
+u32 nv_rs_gp104_oc(void) { return gp104_oc; }
 u32 nv_rs_gp104_hot_c(void) { return gp104_hot_c < 60 ? 60 : (gp104_hot_c > 90 ? 90 : gp104_hot_c); }
 void nv_rs_perf_profile_log(u32 index, u32 unit_func, u32 status, u32 detail, u32 m0, u32 m1)
 {
+    static const char *const names[] = { "?", "boost", "cool", "P8", "P0", "OC tune",
+                                         "OC boost", "OC cool", "OC P8", "OC P0" };
+
     if (index == 0xfffffffeu)
         pr_info("nvidia_rs: GP104 perf step %s at %u C: %u commands, %u failed, last status %#x\n",
-                unit_func == 1 ? "boost" : unit_func == 2 ? "cool" : unit_func == 3 ? "P8" :
-                unit_func == 4 ? "P0" : "?", m0, m1, detail, status);
+                names[unit_func < 10 ? unit_func : 0], m0, m1, detail, status);
     else if (index == 0xffffffffu)
         pr_info("nvidia_rs: GP104 perf profile: done, %u commands, %u failed, last status %#x\n",
                 unit_func, detail, status);
