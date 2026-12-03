@@ -114,6 +114,18 @@ LLM decode, so they are not pursued (they would help random-access loads, `rand_
 Open: other offsets need either another stock recording or REA of the CLK_DOMAIN / VF
 offset fields and of the SEQ script builder; GDDR5X timing tightening not started.
 
+## Headless 3D (EGL device platform, GLES 3.2), 2026-12-03
+
+`tools/vm/gp104/egl_bench.c` (pbuffer 2048², 400 blended full-screen quads, 256-step ALU shader,
+image digest), `egl_check.sh`, `egl_io.sh` (RM ioctl log through `ioctl_log.so`):
+- stock `[O]`: renderer "NVIDIA P104-100/PCIe/SSE2", OpenGL ES 3.2 580.196.11, fill 88.2 Gpix/s,
+  ALU 502 Giter/s, image b6edaa0f859d0383.
+- nvidia_rs `[G]`: NVIDIA EGL finds no device; glvnd falls back to Mesa llvmpipe (0.44 Gpix/s).
+  Forced onto the NVIDIA vendor library, the first divergence (`egl-io-rust.txt` vs
+  `egl-io-stock.txt`) is `NV_ESC_RM_VID_HEAP_CONTROL` (0x4a, NVOS32 function 2) returning status
+  0x56; nvidia_rs does not implement the NVOS32 heap escape. Smaller differences before it:
+  NV0000 0x205/0x202 report sliStatus 0 and gpuFlags 0 where stock reports 1 and 1.
+
 ## Measured before the replay `[G]` vs `[O]`
 
 `tools/vm/gp104/perf_probe.c` in the VFIO VM, P104-100, 2026-12-02:

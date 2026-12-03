@@ -1,0 +1,48 @@
+ESC 0xd2 sz 0x48 rc 0 : 00000000 01000000 3538302e 3139362e 3131
+ESC 0xd6 sz 0x8 rc 0 : 00000008
+ESC 0xc8 sz 0x900 rc 0 : 01000000 00000000 01000000 de10871b 00010000 15000000 000000fd 00000000 00000001 00000000 00000000 00380000 00000010
+ALLOC 0x41 sz 0x0 rc 0 st 0x0 :
+CTRL 0x00000214 sz 0x180 rc 0 st 0x0 : 00010000 ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff
+CTRL 0x00000201 sz 0x80 rc 0 st 0x0 : ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff
+ALLOC 0x41 sz 0x0 rc 0 st 0x0 :
+CTRL 0x00000288 sz 0xc04 rc 0 st 0x0 : 01000000 00010000 ffffffff ffffffff
+ESC 0x29 sz 0x10 rc 0 : 0100d0c1 0100d0c1 0100d0c1
+CTRL 0x00000215 sz 0x84 rc 0 st 0x0 : 00010000 ffffffff
+CTRL 0x00000205 sz 0x20 rc 0 st 0x0 : 00010000 00000000 00000000 00000000 00000000 00010000 00000000 ffffffff
+CTRL 0x00000201 sz 0x80 rc 0 st 0x0 : 00010000 ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff
+CTRL 0x00000202 sz 0x28 rc 0 st 0x0 : 00010000 00000000 00000000 00000000 00000000 00000000 00000000 00010000 00000000 ffffffff
+ESC 0xc9 sz 0x4 rc 0 : 03
+ESC 0xd7 sz 0x230 rc 0 : ffffffff 00000000 00000008
+CTRL 0x00000205 sz 0x20 rc 0 st 0x0 : 00010000 00000000 00000000 00000000 00000000 00010000 00000000 ffffffff
+ALLOC 0x80 sz 0x0 rc 0 st 0x0 :
+CTRL 0x00000202 sz 0x28 rc 0 st 0x0 : 00010000 00000000 00000000 00000000 00000000 00000000 00000000 00010000 00000000 ffffffff
+CTRL 0x00000201 sz 0x80 rc 0 st 0x0 : 00010000 ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff
+CTRL 0x00000202 sz 0x28 rc 0 st 0x0 : 00010000 00000000 00000000 00000000 00000000 00000000 00000000 00010000 00000000 ffffffff
+ESC 0xc9 sz 0x4 rc 0 : 03
+ALLOC 0x2080 sz 0x0 rc 0 st 0x0 :
+ALLOC 0x90f1 sz 0x0 rc 0 st 0x0 :
+CTRL 0x20801701 sz 0x10 rc 0 st 0x0 : 30010000 04000000 a1000000 03
+CTRL 0x20800110 sz 0x84 rc 0 st 0x0 : 00000000 4e564944 49412050 3130342d 313030
+ESC 0x4a sz 0xb8 rc 0 : 0000d0c1 0100defa 02000000 00000000 00000000 56000000 00000000 00000000 00000000 00000000 0000d0c1 00000000 00000000 00800000 0000000a
+ESC 0x29 sz 0x10 rc 0 : 0000d0c1 0100defa 0300defa
+ESC 0x29 sz 0x10 rc 0 : 0000d0c1 0000d0c1 0100defa
+CTRL 0x00000216 sz 0x80 rc 0 st 0x0 : 00010000 ffffffff
+CTRL 0x00000215 sz 0x84 rc 0 st 0x0 : 00010000 ffffffff
+CTRL 0x00000205 sz 0x20 rc 0 st 0x0 : 00010000 00000000 00000000 00000000 00000000 00010000 00000000 ffffffff
+CTRL 0x00000201 sz 0x80 rc 0 st 0x0 : 00010000 ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff
+CTRL 0x00000202 sz 0x28 rc 0 st 0x0 : 00010000 00000000 00000000 00000000 00000000 00000000 00000000 00010000 00000000 ffffffff
+ESC 0xc9 sz 0x4 rc 0 : 03
+ESC 0xd7 sz 0x230 rc 0 : ffffffff 00000000 00000008
+CTRL 0x00000205 sz 0x20 rc 0 st 0x0 : 00010000 00000000 00000000 00000000 00000000 00010000 00000000 ffffffff
+ALLOC 0x80 sz 0x0 rc 0 st 0x0 :
+CTRL 0x00000202 sz 0x28 rc 0 st 0x0 : 00010000 00000000 00000000 00000000 00000000 00000000 00000000 00010000 00000000 ffffffff
+CTRL 0x00000201 sz 0x80 rc 0 st 0x0 : 00010000 ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff
+CTRL 0x00000202 sz 0x28 rc 0 st 0x0 : 00010000 00000000 00000000 00000000 00000000 00000000 00000000 00010000 00000000 ffffffff
+ESC 0xc9 sz 0x4 rc 0 : 03
+ALLOC 0x2080 sz 0x0 rc 0 st 0x0 :
+ESC 0x34 sz 0x1c rc 0 : 0000d0c1 0100defa 0300defa 0000d0c1 0300defa 00000000 57
+ESC 0x29 sz 0x10 rc 0 : 0000d0c1 0100defa 0300defa
+ESC 0x29 sz 0x10 rc 0 : 0000d0c1 0000d0c1 0100defa
+CTRL 0x00000216 sz 0x80 rc 0 st 0x0 : 00010000 ffffffff
+CTRL 0x00000216 sz 0x80 rc 0 st 0x1f : 00010000 ffffffff
+ESC 0x29 sz 0x10 rc 0 : 0000d0c1 0000d0c1 0000d0c1
