@@ -117,11 +117,23 @@ int main(void) {
     C(cuEventRecord(b, s)); C(cuEventSynchronize(b)); C(cuEventElapsedTime(&ms, a, b));
     double g_rsum_us = ms * 1e3 / 2000;
 
-    // 4. rsum stream launches (GPU time per kernel)
+    // 4. rsum stream launches (GPU time per kernel; CPU submit time per launch)
+    C(cuEventRecord(a, s));
+    t0 = now_s();
+    for (int i = 0; i < 2000; i++) C(cuLaunchKernel(fr, 120, 1, 1, 256, 1, 1, 0, s, pr, 0));
+    double rsum_cpu_us = (now_s() - t0) * 1e6 / 2000;
+    C(cuEventRecord(b, s)); C(cuEventSynchronize(b)); C(cuEventElapsedTime(&ms, a, b));
+    double s_rsum_us = ms * 1e3 / 2000;
+    // 4b. same launches with the GPU kept busy first (queue never drains): GPU-bound rate
+    {
+        static CUdeviceptr z; unsigned it2 = 4096; void *pb[] = {&z, &y, &it2};
+        if (!z) { C(cuMemAlloc_v2(&z, 4096)); C(cuMemsetD32_v2(z, 0, 1024)); }  // x[0] = 0: self loop
+        C(cuLaunchKernel(fch, 1, 1, 1, 1, 1, 1, 0, s, pb, 0));  // ~0.6 ms of single-thread chase
+    }
     C(cuEventRecord(a, s));
     for (int i = 0; i < 2000; i++) C(cuLaunchKernel(fr, 120, 1, 1, 256, 1, 1, 0, s, pr, 0));
     C(cuEventRecord(b, s)); C(cuEventSynchronize(b)); C(cuEventElapsedTime(&ms, a, b));
-    double s_rsum_us = ms * 1e3 / 2000;
+    double s_rsum_busy_us = ms * 1e3 / 2000;
 
     // 5. pointer chase latency over 1 GiB: hops of 64 KiB + 128 B inside 2 MiB pages vs hops of
     //    2 MiB + 128 B (a new 2 MiB page every hop, 512 pages: beyond the TLB)
@@ -149,6 +161,27 @@ int main(void) {
         free(h);
     }
 
+    // 5b. pointer chase over pinned host memory (zero copy): within 64 KiB vs a new 4 KiB page
+    //     every hop over 64 MiB (16384 pages: hub/GPC TLB misses on sysmem PTEs)
+    double sys_ns[2];
+    {
+        CUresult (*cuMemHostAlloc)(void **, size_t, unsigned), (*cuMemHostGetDevicePointer_v2)(CUdeviceptr *, void *, unsigned);
+        L(cuMemHostAlloc); L(cuMemHostGetDevicePointer_v2);
+        const unsigned words = (64u << 20) / 4; unsigned *hp; CUdeviceptr dp;
+        C(cuMemHostAlloc((void **)&hp, (size_t)words * 4, 0x2 /* DEVICEMAP */));
+        C(cuMemHostGetDevicePointer_v2(&dp, hp, 0));
+        for (int k = 0; k < 2; k++) {
+            unsigned stride = (k ? 4096u + 128 : 128u) / 4, span = k ? words : (64u << 10) / 4;
+            unsigned cur = 0;
+            for (unsigned n = 0; n < 2048; n++) { unsigned nx = (cur + stride) % span; hp[cur] = nx; cur = nx; }
+            unsigned it = 1024; void *pch[] = {&dp, &y, &it};
+            C(cuLaunchKernel(fch, 1, 1, 1, 1, 1, 1, 0, s, pch, 0)); C(cuStreamSynchronize(s));
+            C(cuEventRecord(a, s)); C(cuLaunchKernel(fch, 1, 1, 1, 1, 1, 1, 0, s, pch, 0));
+            C(cuEventRecord(b, s)); C(cuEventSynchronize(b)); C(cuEventElapsedTime(&ms, a, b));
+            sys_ns[k] = ms * 1e6 / it;
+        }
+    }
+
     // 6. L2 bandwidth: rsum over a 1 MiB (L2-resident) slice with 20 blocks per SM, 200 launches
     double l2_GBps;
     {
@@ -160,10 +193,10 @@ int main(void) {
         C(cuEventRecord(b, s)); C(cuEventSynchronize(b)); C(cuEventElapsedTime(&ms, a, b));
         l2_GBps = 20.0 * 15 * 16 * 256 * 512 * 4 / (ms * 1e6);
     }
-    printf("{\"l2_GBps\":%.0f,", l2_GBps);
+    printf("{\"l2_GBps\":%.0f,\"sys_hit_ns\":%.0f,\"sys_miss_ns\":%.0f,", l2_GBps, sys_ns[0], sys_ns[1]);
     printf("\"chase_hit_ns\":%.0f,\"chase_miss_ns\":%.0f,\"chase_l2_ns\":%.0f,\"chase_MHz\":%.0f,", chase_ns[0], chase_ns[1], chase_ns[2], chase_mhz[1]);
     printf("\"empty_cpu_us\":%.2f,\"empty_gpu_us\":%.2f,\"roundtrip_us\":%.1f,\"graph_empty_us\":%.2f,"
-           "\"graph_rsum_us\":%.2f,\"stream_rsum_us\":%.2f}\n",
-           empty_cpu_us, empty_gpu_us, rt_us, g_empty_us, g_rsum_us, s_rsum_us);
+           "\"graph_rsum_us\":%.2f,\"stream_rsum_us\":%.2f,\"rsum_cpu_us\":%.2f,\"stream_rsum_busy_us\":%.2f}\n",
+           empty_cpu_us, empty_gpu_us, rt_us, g_empty_us, g_rsum_us, s_rsum_us, rsum_cpu_us, s_rsum_busy_us);
     return 0;
 }

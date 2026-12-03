@@ -221,6 +221,25 @@ position (`_nv033407rm` + `_nv032985rm`, TPC +0x698), SM order from the `_nv0332
 stock values. Speed unchanged: tg128 65.9 (stock 75.2), chase_l2 141-142 ns (was 145-150,
 stock 134), L2 1360 GB/s, stream_rsum 5.0 us. The GR context layout is not the decode gap.
 
+Stream-launch probe, later the same evening (`launch_probe.c` extended, `[O]` stock vs `[G]` rust):
+- CPU submit per parametrised launch equal: `rsum_cpu_us` 3.08 vs 2.91. Not a CPU-side cost.
+- GPU-bound stream launches (queue kept full behind a 0.6 ms chase kernel): `stream_rsum_busy_us`
+  **3.90 vs 4.95**. The same kernels in a graph: 3.86 vs 3.63. So the extra ~1 us per kernel is
+  GPU-side and only for stream launches (inline QMD/params in the sysmem pushbuffer, I2M).
+- GPU reads of pinned host memory: ~1.02 us per hop on both, and a new 4 KiB page per hop adds
+  nothing on either (`sys_hit_ns`/`sys_miss_ns`). Rust's all-sysmem UVM page tables are not it.
+- PBDMA0 registers with a CUDA channel loaded (`decode-gap/pbdma-*.txt`): identical apart from
+  the USERD address (stock VRAM 0x1_fe20_1200 chid 9, rust 0x200 chid 1; both inside their 0x2254
+  window) and dynamic state.
+- Stock-only init writes 0x100d10/0x100d30/0x100d48 = 0xc242, 0x100c98 = 0x4242, 0x100cf8 = 3,
+  0x17e030.. = 0x44, 0x9a0000 = 0x43 (mmiotrace-stock-init 441900-441914, 442112): interrupt/ECC
+  enables, probably not speed. XVE (0x88xxx) private registers also differ (0x8883c, 0x8884c,
+  0x88a20, 0x88808/0x88810); not yet tested.
+- RM ioctl replies for one launch_probe run captured on both (`decode-gap/iolp-*.txt`,
+  `tools/vm/gp104/ioctl_log.c`, NV_IOCTL_DUMP=0x4000): same 437 calls. Next: diff the reply
+  payloads with handles/pointers masked (first hits: ctrl 0x1f0 returns 9 vs 1, ctrl 0x205) to
+  find a capability that makes libcuda build a heavier stream-launch pushbuffer.
+
 Fixes kept (parity, no measurable speed change):
 - `NV_ESC_RM_MAP_MEMORY` of a `0xc06f` channel (USERD): uncached, flags 0x03000000 as stock `[O]`
   (was write-combined and reflected).
