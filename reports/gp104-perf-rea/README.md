@@ -170,6 +170,49 @@ logits copy (716 vs 721-741 µs), UVM mapping page size (weights 960 x 2 MiB PTE
 attributes and kind (identical requests and results), PCIe. Isolated q4_K mat-vec
 (test-backend-ops n=1) was at parity. Next: per-op timing of the 3B decode graph, stock vs ours.
 
+## 3B decode gap: where the time goes (2026-12-03)
+
+All `[G]` vs `[O]` in the P104 VFIO VM, `--smp 6`, default clocks. Evidence in `decode-gap/`.
+
+- **Mat-vec shapes** (`tools/vm/gp104/tbo3b.sh`; the 3B decode shapes were added to the local
+  llama.cpp `make_test_cases_perf` on the test host): large shapes at parity (q6_K 128256x3072 1562 vs
+  1572 us, q4_K 8192x3072 77.2 vs 77.3 us); small shapes 1.3-2.5 us slower per kernel (q4_K
+  1024x3072 14.2 vs 11.7 us). Summed per token: 11.4 vs 11.2 ms of mat-vec, token 14.9 vs 13.3 ms,
+  so ~1.4 ms is spread over the ~400 small kernels.
+- **CUPTI** refuses the card (`CUPTI_ERROR_CMP_DEVICE_NOT_SUPPORTED`, mining SKU): no per-kernel trace.
+- **Launch probe** (`tools/vm/gp104/launch_probe.c`), us per kernel, stock vs rust: empty launch
+  CPU 3.0 vs 2.9, launch+sync 9.2 vs 8.7, graph of empty kernels 0.69 vs 0.91, graph of a 1.75 MiB
+  read kernel 3.91 vs 3.71, **same kernel on a stream 4.0 vs 5.0**. ggml disables CUDA graphs below
+  Ampere, so decode is stream launches.
+- **Memory latency**: single-thread pointer chase, all L2 hits, SM clock 1900-1910 MHz on both:
+  **134 vs 145-150 ns** (+11 %). L2 bandwidth (1 MiB resident) 1373 vs 1340 GB/s (-2.5 %); 2 MiB
+  TLB misses cost nothing on either; DRAM random gather 2236 vs 2235 Mloads/s.
+
+Ruled out by experiment (no change in decode, stream launch or latency):
+- USERD mapping write-combined vs stock uncached (fixed anyway, see below).
+- `NV0080_CTRL_CMD_GPU_GET_VIRTUALIZATION_MODE` 0 vs stock 1 in the VM (fixed anyway).
+- Clock gating: stock leaves GR BLCG at 0 and GR/FIFO SLCG at the disable column, nvidia_rs
+  loads the production values (and never loads the non-GR tables); writing stock's GR/FIFO values
+  changed nothing. Still a parity gap (`decode-gap/cg-*.txt`).
+- PCIe DevCtl (stock RlxdOrd+/NoSnoop-, ours the reverse), L2/FB-hub registers (0x17e278,
+  0x100760), FBPA 0x9a0210, clock registers 0x132000/0x136000/0x137000 (equal apart from counters).
+- Page-table placement (UVM page tables in sysmem): TLB-miss chase equal to hit chase.
+- RM ioctl sequence of a CUDA process: identical after the two fixes.
+
+Left: the GR context. 103 GR registers differ while a CUDA context is resident
+(`decode-gap/gr-diff-stock-rust.txt`), among them per-TPC 0x419a3c (0x8000180a vs 0x8000181e),
+the CWD SM-id tables 0x405b60-0x405bac, 0x418c10-0x418c48, the global context buffers
+(`NV2080_CTRL_CMD_GR_GET_CTX_BUFFER_SIZE` 0x9b6000 vs 0x6f000; bundle CB / pagepool bases and
+sizes) and 0x400504/0x404008/0x4041c4. Most are context-switched, so writing them before a CUDA
+process changes nothing, and writing 31 of them under a running decode hung GR. Next: REA the
+stock golden-context and global-buffer setup for GP104 and compare the context images.
+
+Fixes kept (parity, no measurable speed change):
+- `NV_ESC_RM_MAP_MEMORY` of a `0xc06f` channel (USERD): uncached, flags 0x03000000 as stock `[O]`
+  (was write-combined and reflected).
+- `facts.props.passthru` from `X86_FEATURE_HYPERVISOR` (GPU+0x4de6), so 0x800289 reports mode 1
+  in a VM as stock does `[O]`.
+
 ## Measured before the replay `[G]` vs `[O]`
 
 `tools/vm/gp104/perf_probe.c` in the VFIO VM, P104-100, 2026-12-02:

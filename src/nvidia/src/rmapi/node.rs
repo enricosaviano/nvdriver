@@ -646,6 +646,7 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
         if !matches!(parent.kind, Kind::Device | Kind::Subdevice) {
             return status::INVALID_OBJECT_PARENT;
         }
+        let userd = matches!(target.kind, Kind::Channel);
         let object = match target.kind {
             Kind::Memory => match self.classes.memory.find(client, handle) {
                 Some(object) => object,
@@ -748,14 +749,25 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
                 status::OK
             }
             Backing::Video { offset: base, .. } => {
-                let address = match os.map_video(object.gpu, base + offset, length, descriptor) {
+                let mapped = if userd {
+                    os.map_userd(object.gpu, base + offset, length, descriptor)
+                } else {
+                    os.map_video(object.gpu, base + offset, length, descriptor)
+                };
+                let address = match mapped {
                     Ok(address) => address,
                     Err(status) => return status,
                 };
                 top[32..40].copy_from_slice(&address.to_le_bytes());
-                // A BAR1 mapping is reflected and write-combined (observed on the original:
-                // the workload's request 0xc0000 comes back as 0x010d0000).
-                set_word(top, 44, flags & !(7 << 23) & !(3 << 15) | 2 << 23 | 2 << 15);
+                if userd {
+                    // A channel's USERD is mapped uncached with the request's mapping kind
+                    // (observed on the original: a 0xc06f map comes back as 0x03000000).
+                    set_word(top, 44, flags & !(7 << 23) | 6 << 23);
+                } else {
+                    // A BAR1 mapping is reflected and write-combined (observed on the
+                    // original: the workload's request 0xc0000 comes back as 0x010d0000).
+                    set_word(top, 44, flags & !(7 << 23) & !(3 << 15) | 2 << 23 | 2 << 15);
+                }
                 let _ = self.classes.memory.add_mapping(memory::Mapping {
                     client,
                     memory: handle,

@@ -674,6 +674,7 @@ pub(crate) unsafe fn activate_runtime(
         unsafe extern "C" {
             fn nv_rs_pci_gpu_id(pci: *mut core::ffi::c_void) -> u32;
             fn nv_rs_pci_read32(pci: *mut core::ffi::c_void, offset: u64, value: *mut u32) -> i32;
+            fn nv_rs_hypervisor_present() -> u32;
         }
         let node_ptr = RMAPI_NODE_PTR;
         if node_ptr.is_null() {
@@ -694,6 +695,9 @@ pub(crate) unsafe fn activate_runtime(
                 base,
                 last: video_last,
             });
+            // GPU+0x4de6 (IS_PASSTHRU): set by the original when it runs under a hypervisor;
+            // 0x800289 then reports mode 1, which libcuda reads at context creation.
+            facts.props.passthru = nv_rs_hypervisor_present() != 0;
             let (order, len) = crate::gr_bringup::sm_order();
             facts.sm_order = order;
             facts.sm_order_len = len;

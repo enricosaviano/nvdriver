@@ -1262,6 +1262,20 @@ pub trait OsMemory {
         length: u64,
         descriptor: i32,
     ) -> Result<u64, NvStatus>;
+    /// Hardware: the CPU mapping of a pre-Volta channel's USERD page through BAR1. The
+    /// original maps it uncached: its `NV_ESC_RM_MAP_MEMORY` of a `0xc06f` channel returns
+    /// caching type 6 and mapping kind 0 (`reports/gp104-perf-rea/README.md`, decode gap). A
+    /// write-combined mapping holds the client's GP_PUT store in the CPU's write-combining
+    /// buffer and delays every submission the GPU is waiting for.
+    fn map_userd(
+        &mut self,
+        gpu: u32,
+        offset: u64,
+        length: u64,
+        descriptor: i32,
+    ) -> Result<u64, NvStatus> {
+        self.map_video(gpu, offset, length, descriptor)
+    }
     /// Hardware: the end of such a mapping.
     fn unmap_video(&mut self, gpu: u32, address: u64);
     /// Hardware: a CPU mapping of a BAR0 register window (`0xc361` usermode doorbell or

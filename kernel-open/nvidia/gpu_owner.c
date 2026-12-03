@@ -162,6 +162,16 @@ static unsigned int gp104_oc = 0;
 module_param(gp104_oc, uint, 0444);
 MODULE_PARM_DESC(gp104_oc, "GP104: overclock with the recorded stock settings (power limit 217 W, GPC +100 MHz, memory +500 MHz); needs the TUNE section in gp104.fw (0=off, 1=on)");
 u32 nv_rs_gp104_oc(void) { return gp104_oc; }
+/* The closed RM's passthrough flag (GPU+0x4de6, NV0080 0x800289 mode 1): a hypervisor is
+ * present and this is not a vGPU. Same test as ga10x_adapter.c's is_passthru. */
+u32 nv_rs_hypervisor_present(void)
+{
+#ifdef CONFIG_X86
+    return boot_cpu_has(X86_FEATURE_HYPERVISOR) ? 1u : 0u;
+#else
+    return 0;
+#endif
+}
 u32 nv_rs_gp104_hot_c(void) { return gp104_hot_c < 60 ? 60 : (gp104_hot_c > 90 ? 90 : gp104_hot_c); }
 void nv_rs_perf_profile_log(u32 index, u32 unit_func, u32 status, u32 detail, u32 m0, u32 m1)
 {

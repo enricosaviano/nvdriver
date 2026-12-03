@@ -63,6 +63,7 @@ unsafe extern "C" {
         offset: u64,
         length: u64,
         descriptor: i32,
+        caching: u32,
         address: *mut u64,
     ) -> u32;
     fn nv_rs_rmapi_os_kernel_write(token: u64, offset: u64, bytes: *const u8, length: usize)
@@ -198,7 +199,7 @@ impl OsMemory for KernelOs {
         let owner = unsafe { nv_rs_rmapi_os_ctl_fd_owner(fd) };
         (owner != 0).then_some(owner)
     }
-    /// BAR1 video-memory mapping (`0x40` video memory / USERD).
+    /// BAR1 video-memory mapping (`0x40` video memory), write-combined.
     fn map_video(
         &mut self,
         gpu: u32,
@@ -206,18 +207,17 @@ impl OsMemory for KernelOs {
         length: u64,
         descriptor: i32,
     ) -> Result<u64, NvStatus> {
-        let mut address = 0u64;
-        #[cfg(not(nv_rs_edu_guest))]
-        let bar1_offset = offset.wrapping_add(super::bar1_identity_base(gpu));
-        #[cfg(nv_rs_edu_guest)]
-        let bar1_offset = {
-            let _ = gpu;
-            offset
-        };
-        match unsafe { nv_rs_rmapi_os_map_video(bar1_offset, length, descriptor, &mut address) } {
-            0 => Ok(address),
-            error => Err(NvStatus(error)),
-        }
+        bar1_map(gpu, offset, length, descriptor, 2)
+    }
+    /// BAR1 mapping of a channel's USERD page, uncached (caching type 6).
+    fn map_userd(
+        &mut self,
+        gpu: u32,
+        offset: u64,
+        length: u64,
+        descriptor: i32,
+    ) -> Result<u64, NvStatus> {
+        bar1_map(gpu, offset, length, descriptor, 6)
     }
     fn unmap_video(&mut self, _: u32, _: u64) {}
     /// BAR0 register-window mapping (`0xc361` usermode doorbell, `0x90e6` PMC page).
@@ -582,5 +582,28 @@ pub unsafe extern "C" fn nv_rs_gpu_slot_validate_bar1(
             true
         }
         None => false,
+    }
+}
+
+/// BAR1 CPU mapping through the device-node file (`caching`: 2 write-combined, 6 uncached).
+fn bar1_map(
+    gpu: u32,
+    offset: u64,
+    length: u64,
+    descriptor: i32,
+    caching: u32,
+) -> Result<u64, NvStatus> {
+    let mut address = 0u64;
+    #[cfg(not(nv_rs_edu_guest))]
+    let bar1_offset = offset.wrapping_add(super::bar1_identity_base(gpu));
+    #[cfg(nv_rs_edu_guest)]
+    let bar1_offset = {
+        let _ = gpu;
+        offset
+    };
+    // SAFETY: out pointer is a live local; node mutex is held.
+    match unsafe { nv_rs_rmapi_os_map_video(bar1_offset, length, descriptor, caching, &mut address) } {
+        0 => Ok(address),
+        error => Err(NvStatus(error)),
     }
 }

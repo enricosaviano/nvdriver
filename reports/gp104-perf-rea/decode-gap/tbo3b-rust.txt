@@ -1,0 +1,23 @@
+ggml_cuda_init: found 1 CUDA devices (Total VRAM: 8109 MiB):
+  Device 0: NVIDIA P104-100, compute capability 6.1, VMM: yes, VRAM: 8109 MiB
+Testing 2 devices
+
+Backend 1/2: CUDA0
+  Device description: NVIDIA P104-100
+  Device memory: 8109 MB (8025 MB free)
+
+  MUL_MAT(type_a=q4_K,type_b=f32,m=3072,n=1,k=3072,bs=[1,1],nr=[1,1],per=[0,1,2,3],k_v=0,o=1,src_overlap=0,m_v=0,pad=0,offset_a=0,scale_gran=0,scale_view=0):                  31794 runs -    34.08 us/run -  18.87 MFLOP/run - [1;34m553.79 GFLOPS[0m
+  MUL_MAT(type_a=q4_K,type_b=f32,m=1024,n=1,k=3072,bs=[1,1],nr=[1,1],per=[0,1,2,3],k_v=0,o=1,src_overlap=0,m_v=0,pad=0,offset_a=0,scale_gran=0,scale_view=0):                  73728 runs -    14.19 us/run -   6.29 MFLOP/run - [1;34m443.42 GFLOPS[0m
+  MUL_MAT(type_a=q4_K,type_b=f32,m=8192,n=1,k=3072,bs=[1,1],nr=[1,1],per=[0,1,2,3],k_v=0,o=1,src_overlap=0,m_v=0,pad=0,offset_a=0,scale_gran=0,scale_view=0):                  13909 runs -    77.22 us/run -  50.33 MFLOP/run - [1;34m651.82 GFLOPS[0m
+  MUL_MAT(type_a=q4_K,type_b=f32,m=3072,n=1,k=8192,bs=[1,1],nr=[1,1],per=[0,1,2,3],k_v=0,o=1,src_overlap=0,m_v=0,pad=0,offset_a=0,scale_gran=0,scale_view=0):                  13909 runs -    83.08 us/run -  50.33 MFLOP/run - [1;34m605.86 GFLOPS[0m
+  MUL_MAT(type_a=q4_K,type_b=f32,m=128256,n=1,k=3072,bs=[1,1],nr=[1,1],per=[0,1,2,3],k_v=0,o=1,src_overlap=0,m_v=0,pad=0,offset_a=0,scale_gran=0,scale_view=0):                  508 runs -  2020.50 us/run - 788.00 MFLOP/run - [1;34m390.00 GFLOPS[0m
+  MUL_MAT(type_a=q6_K,type_b=f32,m=3072,n=1,k=3072,bs=[1,1],nr=[1,1],per=[0,1,2,3],k_v=0,o=1,src_overlap=0,m_v=0,pad=0,offset_a=0,scale_gran=0,scale_view=0):                  26495 runs -    44.90 us/run -  18.87 MFLOP/run - [1;34m420.38 GFLOPS[0m
+  MUL_MAT(type_a=q6_K,type_b=f32,m=1024,n=1,k=3072,bs=[1,1],nr=[1,1],per=[0,1,2,3],k_v=0,o=1,src_overlap=0,m_v=0,pad=0,offset_a=0,scale_gran=0,scale_view=0):                  57344 runs -    19.94 us/run -   6.29 MFLOP/run - [1;34m315.48 GFLOPS[0m
+  MUL_MAT(type_a=q6_K,type_b=f32,m=8192,n=1,k=3072,bs=[1,1],nr=[1,1],per=[0,1,2,3],k_v=0,o=1,src_overlap=0,m_v=0,pad=0,offset_a=0,scale_gran=0,scale_view=0):                   9935 runs -   107.01 us/run -  50.33 MFLOP/run - [1;34m470.35 GFLOPS[0m
+  MUL_MAT(type_a=q6_K,type_b=f32,m=3072,n=1,k=8192,bs=[1,1],nr=[1,1],per=[0,1,2,3],k_v=0,o=1,src_overlap=0,m_v=0,pad=0,offset_a=0,scale_gran=0,scale_view=0):                   9935 runs -   113.77 us/run -  50.33 MFLOP/run - [1;34m442.39 GFLOPS[0m
+  MUL_MAT(type_a=q6_K,type_b=f32,m=128256,n=1,k=3072,bs=[1,1],nr=[1,1],per=[0,1,2,3],k_v=0,o=1,src_overlap=0,m_v=0,pad=0,offset_a=0,scale_gran=0,scale_view=0):                  762 runs -  1562.46 us/run - 788.00 MFLOP/run - [1;34m504.34 GFLOPS[0m
+  Backend CUDA0: [1;32mOK[0m
+Backend 2/2: CPU
+  Skipping
+2/2 backends passed
+[1;32mOK[0m

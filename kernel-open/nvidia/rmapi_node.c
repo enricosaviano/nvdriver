@@ -529,7 +529,8 @@ u32 nv_rs_rmapi_os_add_context(s32 descriptor, u32 protection, u64 token, u64 pa
                                u32 caching);
 u32 nv_rs_rmapi_os_map_register(u64 offset, u64 length, bool write_only, s32 descriptor,
                                 u64 *address);
-u32 nv_rs_rmapi_os_map_video(u64 offset, u64 length, s32 descriptor, u64 *address);
+u32 nv_rs_rmapi_os_map_video(u64 offset, u64 length, s32 descriptor, u32 caching,
+                             u64 *address);
 u32 nv_rs_rmapi_os_kernel_write(u64 token, u64 offset, const u8 *bytes, size_t length);
 u32 nv_rs_rmapi_os_page_phys(u64 token, u64 page_index, u64 *phys);
 u32 nv_rs_rmapi_os_page_dma(u32 gpu_id, u64 token, u64 page_index, u64 *dma_out);
@@ -1101,8 +1102,10 @@ u32 nv_rs_rmapi_os_map_register(u64 offset, u64 length, bool write_only, s32 des
 /* Attaches a BAR1 video-memory IO mapping context (0x40 video memory / USERD) to a
  * device-node file and returns BAR1 + offset. Sub-page lengths/offsets (e.g. 0x200-byte
  * Volta USERD) are rounded to enclosing pages for remap_pfn_range while returning the exact
- * BAR1 physical offset to the caller. */
-u32 nv_rs_rmapi_os_map_video(u64 offset, u64 length, s32 descriptor, u64 *address)
+ * BAR1 physical offset to the caller. caching: 2 write-combined (video memory), 6 uncached
+ * (a channel's USERD, where the client stores GP_PUT). */
+u32 nv_rs_rmapi_os_map_video(u64 offset, u64 length, s32 descriptor, u32 caching,
+                             u64 *address)
 {
     struct file *target;
     struct nv_rs_rmapi_file *context;
@@ -1128,7 +1131,7 @@ u32 nv_rs_rmapi_os_map_video(u64 offset, u64 length, s32 descriptor, u64 *addres
     } else {
         int rc;
         mutex_lock(&nv_rs_rmapi_alloc_lock);
-        rc = nv_rs_file_map_insert_io(context->owner, io_phys, aligned_len, 3, 2);
+        rc = nv_rs_file_map_insert_io(context->owner, io_phys, aligned_len, 3, caching);
         mutex_unlock(&nv_rs_rmapi_alloc_lock);
         if (rc == 0)
             *address = user_addr;
