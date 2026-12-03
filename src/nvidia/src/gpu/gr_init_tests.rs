@@ -1050,3 +1050,16 @@ mod level {
             || event.starts_with("w:41a014")));
     }
 }
+
+/// `[O]` target/gp104/mmiotrace-stock-cuda.txt line 927448: the P104-100 (GPC TPC
+/// counts 3, 4, 4, 4) tile map 1, 2, 3, 0, ... and row offset 6 (`0x418bb8 = 0xf06`).
+#[test]
+fn the_p104_tile_map_is_the_stock_one() {
+    // `init_locked_into` fills the map with 0x1f first.
+    let mut map = [0x1fu8; TILE_CAPACITY];
+    let row = tile_map(&[3, 4, 4, 4], 15, &mut map);
+    assert_eq!(row, 6);
+    let want: Vec<u8> = (0..15u8).map(|i| (i + 1) & 3).collect();
+    assert_eq!(&map[..15], &want[..]);
+    assert_eq!(map[15] & 7, 7);
+}

@@ -207,6 +207,20 @@ sizes) and 0x400504/0x404008/0x4041c4. Most are context-switched, so writing the
 process changes nothing, and writing 31 of them under a running decode hung GR. Next: REA the
 stock golden-context and global-buffer setup for GP104 and compare the context images.
 
+GR golden commit, done (2026-12-03 evening): `gr_golden.rs` ran the GV100 bodies on GP104. REA of
+the GP104 HAL deltas (`_nv005886rm`/`_nv005887rm`/`_nv005888rm`/`_nv005889rm` in
+`analysis/gp104-580/nvocdiff-gv100-gp104.txt`) gave the GP104 bodies: attribute CB at TPCS
++0x300/+0x304 (`_nv031691rm`, GV100 uses +0x600/+0x604), per-PES beta/alpha CBs with GP104 GRinfo
+sizes (`_nv031685rm` + `_nv033379rm`), token limit 0x900 (`_nv031694rm`), SM ids through the PES
+position (`_nv033407rm` + `_nv032985rm`, TPC +0x698), SM order from the `_nv033219rm` greedy
+(`_nv033477rm` score; InitLocked's order, which the golden commit ignored), map tiles
+(`_nv033637rm`, shift table .rodata 0x5e05d80), 0x4064d0 (`_nv033149rm`), 0x4041c4
+(`_nv033312rm`) and post-init 0x419a3c &= ~0x14 (`_nv031800rm`; no 0x418800/0x41be10).
+`gp104_golden_commit_matches_stock_trace` replays all 208 writes of the stock commit `[O]`
+(mmiotrace-stock-cuda 927286-927499) bit for bit, and a live peek after a CUDA process shows the
+stock values. Speed unchanged: tg128 65.9 (stock 75.2), chase_l2 141-142 ns (was 145-150,
+stock 134), L2 1360 GB/s, stream_rsum 5.0 us. The GR context layout is not the decode gap.
+
 Fixes kept (parity, no measurable speed change):
 - `NV_ESC_RM_MAP_MEMORY` of a `0xc06f` channel (USERD): uncached, flags 0x03000000 as stock `[O]`
   (was write-combined and reflected).

@@ -761,6 +761,7 @@ fn non_ctx_load<'a>(
         gpc_tpc_counts: [0; 32],
         gpc_count: 0,
         tpc_count: 0,
+        gp104: None,
     };
     notes.note(NOTE_NON_CTX_BYTES, region.len() as u32);
     Ok((region, golden))
@@ -1392,6 +1393,9 @@ fn sequence(
         }
         golden.gpc_count = gpcs.len().min(32) as u8;
         golden.tpc_count = total_tpcs.min(255) as u8;
+        if gr_chip(io.tables).gp104 {
+            golden.gp104 = fill_gp104_layout(&prepared.geometry);
+        }
         let mut reload = GrReloadState {
             records: io.records,
             words: io.words,
@@ -1465,6 +1469,55 @@ fn sequence(
             Err(-5)
         }
     }
+}
+
+/// The GRinfo state the GP104 golden commit bodies read, from InitLocked's geometry.
+/// Kept in static storage (filled in place, byte by byte) so `GoldenRegions` stays small.
+static mut GP104_LAYOUT: gr_golden::Gp104Layout = gr_golden::Gp104Layout {
+    sm_order: [0; 32],
+    sm_count: 0,
+    pes_count: [0; 8],
+    pes_masks: [[0; 3]; 8],
+    tile_map: [0; 32],
+    tile_row_offset: 0,
+};
+
+#[inline(never)]
+fn fill_gp104_layout(geometry: &gr_init::Geometry) -> Option<&'static gr_golden::Gp104Layout> {
+    // SAFETY: written only from the single first-open thread before the golden commit
+    // reads it; never written again while a `GoldenRegions` borrows it.
+    let layout = unsafe { &mut *core::ptr::addr_of_mut!(GP104_LAYOUT) };
+    let gpcs = (geometry.gpc_count as usize).min(layout.pes_count.len());
+    for gpc in 0..layout.pes_count.len() {
+        let record = geometry.records.get(gpc).filter(|_| gpc < gpcs);
+        let count = record.map_or(0, |r| r.gpc.ppc_count.min(3) as u8);
+        layout.pes_count[gpc] = core::hint::black_box(count);
+        for pes in 0..3 {
+            let mask = record.map_or(0, |r| r.ppc_masks[pes] as u8);
+            layout.pes_masks[gpc][pes] = core::hint::black_box(mask);
+        }
+    }
+    let total = (geometry.grinfo_550 as usize)
+        .min(layout.sm_order.len())
+        .min(geometry.sm_tpcs.len());
+    for slot in 0..layout.sm_order.len() {
+        let byte = if slot < total {
+            let entry = geometry.sm_tpcs[slot];
+            (entry.gpc & 7) << 5 | (entry.tpc & 0x1f)
+        } else {
+            0
+        };
+        layout.sm_order[slot] = core::hint::black_box(byte);
+    }
+    layout.sm_count = total as u8;
+    for i in 0..layout.tile_map.len() {
+        layout.tile_map[i] = core::hint::black_box(geometry.tile_map[i]);
+    }
+    layout.tile_row_offset = geometry.grinfo_544 as u8;
+    if total == 0 {
+        return None;
+    }
+    Some(&*layout)
 }
 
 /// SM-id order of the last successful InitLocked (one byte `gpc << 5 | tpc` per slot, at
