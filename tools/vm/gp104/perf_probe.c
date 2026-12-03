@@ -4,6 +4,7 @@
 //   - FP32 FMA throughput (register-only loop)
 // Prints one JSON line. Build: cc -O2 -o perf_probe perf_probe.c -ldl
 #include <dlfcn.h>
+#include <time.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -84,6 +85,8 @@ static const char PTX[] =
 #define L(name) name = dlsym(lib, #name)
 #define C(x) do { CUresult r_ = (x); if (r_) { printf("{\"error\":\"%s\",\"rc\":%d}\n", #x, r_); return 1; } } while (0)
 
+static double now_s(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec * 1e-9; }
+
 int main(void) {
     void *lib = dlopen("libcuda.so.1", RTLD_NOW);
     if (!lib) return 2;
@@ -94,7 +97,9 @@ int main(void) {
     CUresult (*cuLaunchKernel)(CUfunction, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, void *, void **, void **);
     CUresult (*cuEventCreate)(CUevent *, unsigned), (*cuEventRecord)(CUevent, void *), (*cuEventSynchronize)(CUevent);
     CUresult (*cuEventElapsedTime)(float *, CUevent, CUevent), (*cuCtxSynchronize)(void);
-    CUresult (*cuMemcpyDtoH_v2)(void *, CUdeviceptr, size_t);
+    CUresult (*cuMemcpyDtoH_v2)(void *, CUdeviceptr, size_t), (*cuMemcpyHtoD_v2)(CUdeviceptr, const void *, size_t);
+    CUresult (*cuMemAllocHost_v2)(void **, size_t);
+    L(cuMemcpyHtoD_v2); L(cuMemAllocHost_v2);
     L(cuInit); L(cuDeviceGet); L(cuCtxCreate_v2); L(cuMemAlloc_v2); L(cuMemcpyDtoD_v2); L(cuMemsetD32_v2);
     L(cuModuleLoadData); L(cuModuleGetFunction); L(cuLaunchKernel); L(cuEventCreate); L(cuEventRecord);
     L(cuEventSynchronize); L(cuEventElapsedTime); L(cuCtxSynchronize); L(cuMemcpyDtoH_v2);
@@ -153,7 +158,12 @@ int main(void) {
     C(cuLaunchKernel(fg, 15 * 64, 1, 1, 256, 1, 1, 0, 0, pg, 0));
     C(cuEventRecord(b, 0)); C(cuEventSynchronize(b)); C(cuEventElapsedTime(&ms, a, b));
     double gloads = (double)giters * 15 * 64 * 256 / (ms * 1e3);
-    printf("{\"d2d_GBps\":%.1f,\"kernel_rw_GBps\":%.1f,\"fma_GFLOPS\":%.0f,\"sm_MHz\":%.0f,\"clk_window_ms\":%.0f,\"rand_Mloads_s\":%.0f,\"vram_errors\":%u}\n",
-           d2d, kbw, gflops, sm_mhz, cr[0] / 1e6, gloads, errs);
+    // PCIe: 32 MiB pinned host buffer, 4 copies each way.
+    void *hb; size_t hs = 32u << 20; double t0, h2d, d2h;
+    C(cuMemAllocHost_v2(&hb, hs)); C(cuMemcpyHtoD_v2(x, hb, hs));
+    t0 = now_s(); for (int i = 0; i < 4; i++) C(cuMemcpyHtoD_v2(x, hb, hs)); h2d = 4.0 * hs / (now_s() - t0) / 1e9;
+    t0 = now_s(); for (int i = 0; i < 4; i++) C(cuMemcpyDtoH_v2(hb, x, hs)); d2h = 4.0 * hs / (now_s() - t0) / 1e9;
+    printf("{\"d2d_GBps\":%.1f,\"kernel_rw_GBps\":%.1f,\"fma_GFLOPS\":%.0f,\"sm_MHz\":%.0f,\"clk_window_ms\":%.0f,\"rand_Mloads_s\":%.0f,\"vram_errors\":%u,\"h2d_GBps\":%.2f,\"d2h_GBps\":%.2f}\n",
+           d2d, kbw, gflops, sm_mhz, cr[0] / 1e6, gloads, errs, h2d, d2h);
     return 0;
 }

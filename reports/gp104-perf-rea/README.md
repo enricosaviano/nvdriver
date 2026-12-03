@@ -126,6 +126,23 @@ image digest), `egl_check.sh`, `egl_io.sh` (RM ioctl log through `ioctl_log.so`)
   0x56; nvidia_rs does not implement the NVOS32 heap escape. Smaller differences before it:
   NV0000 0x205/0x202 report sliStatus 0 and gpuFlags 0 where stock reports 1 and 1.
 
+## PCIe link speed (2026-12-03): Gen1 is locked in the link capability
+
+P104-100 link: Gen1 x4 (LnkCap 0x453c41, LnkCap2 0x2); host root port 00:04.0 (AMD RD890) is
+Gen2 x4. Baseline `[G]` (`perf_probe` pinned 32 MiB copies): H2D 0.74 GB/s, D2H 0.84 GB/s.
+REA `[A]`:
+- `_nv017281rm` (BIF init) chooses the maximum gen: 0x88610 bit 0 = Gen2 allowed, bit 12 = Gen3;
+  Gen2/3 path sets LnkCtl2 target 0x880a8[3:0], max speed 0x8c1c0[19:16], 0x8841c, 0x2241c,
+  0x8c2c0. On the P104 0x88610 reads 0 and stock writes 0x8c1c0[19:16] = 1 `[O]`.
+- `_nv017102rm` (speed change, endpoint-initiated): 0x8b8c0 |= 4; 0x8c040[19:18] target gen
+  (Gen1 0xc0000, Gen2 0x80000, Gen3 0x40000), [22:20] width code, bit 0 trigger, poll [4:0],
+  check LnkSta, 11 tries.
+- `_nv017711rm` (HAL hook stock does not install for GP104): 0x88610 |= 0x1001.
+`tools/vm/gp104/pcie_gen.py` `[G]`: with and without the 0x88610 unlock the trigger completes but
+the link stays at 2.5 GT/s; LnkCap/LnkCap2 stay Gen1-only and the 0x880a8 target stays 1. The
+limit is in the read-only link capability (board strap / fuse), not in software. GPU healthy
+throughout (no bus loss, perf unchanged). Not pursued further.
+
 ## Measured before the replay `[G]` vs `[O]`
 
 `tools/vm/gp104/perf_probe.c` in the VFIO VM, P104-100, 2026-12-02:
