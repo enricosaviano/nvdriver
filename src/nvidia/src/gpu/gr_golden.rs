@@ -1217,8 +1217,8 @@ mod tests {
         }
         l.pes_count = [2, 3, 3, 3, 0, 0, 0, 0];
         l.pes_masks[0] = [5, 2, 0];
-        for g in 1..4 {
-            l.pes_masks[g] = [1, 0xa, 4];
+        for masks in &mut l.pes_masks[1..4] {
+            *masks = [1, 0xa, 4];
         }
         for (i, b) in l.tile_map.iter_mut().enumerate() {
             *b = if i < 15 { ((i as u8) + 1) & 3 } else { 0x1f };

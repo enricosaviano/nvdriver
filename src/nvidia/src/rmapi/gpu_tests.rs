@@ -3369,3 +3369,57 @@ fn gp104_global_sm_order_matches_stock_p104() {
     }
     assert_eq!(&params[0x2400..0x2404], &[15, 0, 15, 0]);
 }
+
+#[test]
+fn vid_heap_alloc_size_runs_a_nested_video_alloc() {
+    // NVOS32_FUNCTION_ALLOC_SIZE (`_nv014236rm` -> `_nv015920rm`), as EGL asks it [O].
+    let mut node = Box::new(Node::new());
+    node.gpus.add(v100(0)).unwrap();
+    node.gpu_open(0).unwrap();
+    node.gpus.facts_mut(0xb300).unwrap().video = Some(crate::rmapi::memory::VideoRegion {
+        base: 0x10_0000,
+        last: 0x3fff_ffff,
+    });
+    let who = caller(0, false, 1);
+    let client = root(&mut node, &who);
+    let (res, device) = alloc(&mut node, &who, client, CLASS_DEVICE, &device_block(client));
+    assert_eq!(res, 0);
+
+    let mut heap = [0u8; 0xb8];
+    heap[0..4].copy_from_slice(&client.to_le_bytes());
+    heap[4..8].copy_from_slice(&device.to_le_bytes());
+    heap[8..12].copy_from_slice(&2u32.to_le_bytes());
+    heap[0x18..0x28].fill(0xff); // total/free: zeroed on return
+    heap[0x28..0x2c].copy_from_slice(&client.to_le_bytes()); // owner
+    heap[0x2c..0x30].copy_from_slice(&0x1234u32.to_le_bytes()); // ignored without HANDLE_PROVIDED
+    heap[0x58..0x60].copy_from_slice(&0x2_0000u64.to_le_bytes());
+    let call = Call {
+        caller: who,
+        escape: escape::RM_VID_HEAP_CONTROL,
+        control_node: true,
+    };
+    let (rc, top) = escape_call(&mut node, &call, &heap, &mut Vec::new());
+    assert_eq!((rc, word(&top, 0x14)), (0, status::OK.0));
+    let h_memory = word(&top, 0x2c);
+    assert!(h_memory != 0 && h_memory != 0x1234);
+    assert_eq!(word(&top, 0x48), 0x100);
+    assert!(top[0x18..0x28].iter().all(|&b| b == 0));
+    let size = u64::from_le_bytes(top[0x58..0x60].try_into().unwrap());
+    let offset = u64::from_le_bytes(top[0x68..0x70].try_into().unwrap());
+    assert!(size >= 0x2_0000);
+    assert!((0x10_0000..0x4000_0000).contains(&offset));
+    assert!(node.classes.memory.find(client, h_memory).is_some());
+
+    // NVOS32_FUNCTION_FREE (`_nv014239rm`): refused without the handle flag, then frees.
+    let mut free = [0u8; 0xb8];
+    free[0..4].copy_from_slice(&client.to_le_bytes());
+    free[4..8].copy_from_slice(&device.to_le_bytes());
+    free[8..12].copy_from_slice(&3u32.to_le_bytes());
+    free[0x2c..0x30].copy_from_slice(&h_memory.to_le_bytes());
+    let (rc, top) = escape_call(&mut node, &call, &free, &mut Vec::new());
+    assert_eq!((rc, word(&top, 0x14)), (0, status::INVALID_ARGUMENT.0));
+    free[0x30] = 1;
+    let (rc, top) = escape_call(&mut node, &call, &free, &mut Vec::new());
+    assert_eq!((rc, word(&top, 0x14)), (0, status::OK.0));
+    assert!(node.classes.memory.find(client, h_memory).is_none());
+}

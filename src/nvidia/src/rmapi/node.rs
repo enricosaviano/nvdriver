@@ -1152,6 +1152,88 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
         result
     }
 
+    /// `NVOS32_FUNCTION_ALLOC_SIZE` (`_nv014236rm` -> `_nv015920rm`): the NVOS32
+    /// AllocSize fields become an `NV_MEMORY_ALLOCATION_PARAMS` block for a nested RM
+    /// alloc, whose results are copied back. `top` is the 0xb8-byte NVOS32_PARAMETERS.
+    fn vid_heap_alloc_size(
+        &mut self,
+        caller: &Caller,
+        os: &mut dyn OsMemory,
+        engine: &mut dyn Engine,
+        top: &mut [u8],
+    ) -> NvStatus {
+        let mut block = [0u8; 0x80];
+        let flags = word(top, 0x34);
+        // NVOS32_ALLOC_FLAGS_USE_BEGIN_END: rangeLo/rangeHi.
+        if flags & 0x2_0000 != 0 {
+            block[0x30..0x40].copy_from_slice(&top[0x80..0x90]);
+        }
+        set_word(&mut block, 0x08, flags);
+        block[0x0c..0x14].copy_from_slice(&top[0x4c..0x54]); // width, height
+        set_word(&mut block, 0x00, word(top, 0x28)); // owner
+        set_word(&mut block, 0x04, word(top, 0x30)); // type
+        set_word(top, 0x48, 0x100); // partitionStride
+        block[0x40..0x48].copy_from_slice(&top[0x58..0x60]); // size
+        block[0x48..0x50].copy_from_slice(&top[0x60..0x68]); // alignment
+        block[0x20..0x28].copy_from_slice(&top[0x3c..0x44]); // format, comprCovg
+        set_word(&mut block, 0x78, word(top, 0x98)); // numaNode
+        block[0x50..0x58].copy_from_slice(&top[0x68..0x70]); // offset
+        set_word(&mut block, 0x18, word(top, 0x38)); // attr
+        set_word(&mut block, 0x1c, word(top, 0x90)); // attr2
+        block[0x58..0x60].copy_from_slice(&top[0x70..0x78]); // limit
+        block[0x60..0x68].copy_from_slice(&top[0x78..0x80]); // address
+        set_word(&mut block, 0x28, word(top, 0x44)); // zcullCovg
+        set_word(&mut block, 0x68, word(top, 0x94)); // ctagOffset
+
+        // _nv015920rm: RM picks the handle unless MEMORY_HANDLE_PROVIDED (0x4000).
+        if flags & 0x4000 == 0 {
+            set_word(top, 0x2c, 0);
+        }
+        set_word(&mut block, 0x6c, word(top, 0x0c)); // hVASpace
+        let class = if flags & 0x8_0000 != 0 {
+            0x50a0 // NVOS32_ALLOC_FLAGS_VIRTUAL: NV50_MEMORY_VIRTUAL
+        } else if block[0x1f] & 1 != 0 {
+            0x42 // attr2 bit 24: NV_MEMORY_EXTENDED_USER
+        } else if word(&block, 0x18) >> 25 & 3 == 0 {
+            memory::CLASS_VIDEO // NVOS32_ATTR_LOCATION_VIDMEM
+        } else {
+            memory::CLASS_SYSTEM
+        };
+        let mut alloc = Alloc {
+            root: word(top, 0),
+            parent: word(top, 4),
+            new: word(top, 0x2c),
+            class,
+            flags: 0,
+        };
+        let result = {
+            let mut bound = Bound {
+                classes: &mut self.classes,
+                gpus: &mut self.gpus,
+                os,
+                engine,
+                nested: &mut [],
+            };
+            self.server
+                .alloc(caller, &mut alloc, true, &mut block, &mut bound)
+        };
+        set_word(top, 0x2c, alloc.new);
+        set_word(top, 0x18, 0);
+        set_word(top, 0x1c, 0);
+        set_word(top, 0x20, 0);
+        set_word(top, 0x24, 0);
+        top[0x58..0x60].copy_from_slice(&block[0x40..0x48]); // size
+        top[0x68..0x70].copy_from_slice(&block[0x50..0x58]); // offset
+        set_word(top, 0x38, word(&block, 0x18)); // attr
+        set_word(top, 0x90, word(&block, 0x1c)); // attr2
+        top[0x70..0x78].copy_from_slice(&block[0x58..0x60]); // limit
+        top[0x78..0x80].copy_from_slice(&block[0x60..0x68]); // address
+        set_word(top, 0x3c, word(&block, 0x20)); // format
+        top[0x40..0x48].copy_from_slice(&block[0x24..0x2c]); // comprCovg, zcullCovg
+        set_word(top, 0x94, word(&block, 0x68)); // ctagOffset
+        result
+    }
+
     /// Runs the escape. `params` is the block [`Self::prepare`] asked for; `os` is the
     /// operating-system side of memory objects. No hardware side for channels exists
     /// ([`NoEngine`]): the channel classes answer NOT_SUPPORTED.
@@ -1386,9 +1468,13 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
                     status::INVALID_CLIENT
                 } else {
                     match func {
-                        // NVOS32_FUNCTION_FREE (3): hMemory at +0x24.
+                        // NVOS32_FUNCTION_ALLOC_SIZE (2).
+                        2 => self.vid_heap_alloc_size(caller, os, engine, top),
+                        // NVOS32_FUNCTION_FREE (3, `_nv014239rm`): only with
+                        // NVOS32_FREE_FLAGS_MEMORY_HANDLE_PROVIDED (+0x30 bit 0); hMemory at +0x2c.
+                        3 if word(top, 0x30) & 1 == 0 => status::INVALID_ARGUMENT,
                         3 => {
-                            let h_mem = word(top, 0x24);
+                            let h_mem = word(top, 0x2c);
                             let mut bound = Bound {
                                 classes: &mut self.classes,
                                 gpus: &mut self.gpus,

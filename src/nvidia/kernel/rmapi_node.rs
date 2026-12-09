@@ -399,6 +399,13 @@ pub(crate) unsafe fn lookup_gpu_by_uuid(uuid: &[u8; 16]) -> Option<(u8, u32)> {
 }
 
 /// Whether the GPU with this id is a GP104 (for the UVM parent-GPU properties).
+#[cfg(nv_rs_edu_guest)]
+pub(crate) unsafe fn gpu_is_gp104(_gpu_id: u32) -> bool {
+    false
+}
+
+/// Whether the GPU with this id is a GP104 (for the UVM parent-GPU properties).
+#[cfg(not(nv_rs_edu_guest))]
 pub(crate) unsafe fn gpu_is_gp104(gpu_id: u32) -> bool {
     unsafe {
         let ptr = RMAPI_NODE_PTR;
