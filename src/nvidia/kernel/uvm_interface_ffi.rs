@@ -1431,10 +1431,13 @@ pub unsafe extern "C" fn nv_rs_uvm_iface_get_external_alloc_ptes(
                     } else {
                         0
                     };
-                    let (mut prot, mut cached) = mmu_v2::decode_external_attrs(
+                    let gpu_cacheable = !is_video
+                        && crate::rmapi_node::memory_gpu_cacheable(user_client, user_obj);
+                    let (mut prot, mut cached) = mmu_v2::decode_external_attrs_cacheable(
                         mapping_type,
                         caching_type,
                         is_video && !is_peer_vram,
+                        gpu_cacheable,
                     );
                     if is_peer_vram {
                         // Peer VRAM (`NV_MMU_VER2_PTE_APERTURE_PEER_MEMORY`): uncached in local L2 (`VOL=1`).

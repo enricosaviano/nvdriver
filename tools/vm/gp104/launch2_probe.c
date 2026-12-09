@@ -122,9 +122,12 @@ int main(void) {
         CUdeviceptr tgt[2] = {ybuf, dp};
         for (int k = 0; k < 2; k++) {
             C(busy()); C(cuEventRecord(a, s));
+            struct timespec c0, c1; clock_gettime(CLOCK_MONOTONIC, &c0);
             for (int i = 0; i < 4000; i++) C(cuStreamWriteValue32_v2(s, tgt[k], i, 0));
+            clock_gettime(CLOCK_MONOTONIC, &c1);
             C(cuEventRecord(b, s)); C(cuEventSynchronize(b)); C(cuEventElapsedTime(&ms, a, b));
-            printf("\"wv32_%s_us\":%.3f,", k ? "host" : "dev", ms * 1e3 / 4000);
+            printf("\"wv32_%s_us\":%.3f,\"wv32_%s_cpu_us\":%.3f,", k ? "host" : "dev", ms * 1e3 / 4000,
+                   k ? "host" : "dev", ((c1.tv_sec - c0.tv_sec) * 1e9 + (c1.tv_nsec - c0.tv_nsec)) / 4e6);
         }
     }
     // event records, small D2D copies (copy engine), wait-value on an already satisfied word
@@ -174,6 +177,21 @@ int main(void) {
         for (int i = 0; i < 40; i++) C(cuStreamBatchMemOp_v2(s, 100, ops, 0));
         C(cuEventRecord(b, s)); C(cuEventSynchronize(b)); C(cuEventElapsedTime(&ms, a, b));
         printf("\"waitv_batch_us\":%.3f,", ms * 1e3 / 4000);
+    }
+    // pure GPU cost per submission: 500 single memops queued behind ~12 ms of busy work
+    {
+        CUresult (*cuStreamWaitValue32_v2)(CUstream, CUdeviceptr, unsigned, unsigned);
+        L(cuStreamWaitValue32_v2);
+        for (int k = 0; k < 2; k++) {
+            for (int j = 0; j < 20; j++) C(busy());
+            C(cuEventRecord(a, s));
+            for (int i = 0; i < 500; i++) {
+                if (k) C(cuStreamWaitValue32_v2(s, ybuf + 12288, 7, 0));
+                else C(cuStreamWriteValue32_v2(s, ybuf, i, 0));
+            }
+            C(cuEventRecord(b, s)); C(cuEventSynchronize(b)); C(cuEventElapsedTime(&ms, a, b));
+            printf("\"%s_gpu_us\":%.3f,", k ? "waitv" : "wv32", ms * 1e3 / 500);
+        }
     }
     // empty kernels from a graph (front-end bound)
     { double st, gr; C(measure(fe, 1, 32, 0, 2000, &st, &gr)); printf("\"empty_stream\":%.2f,\"empty_graph\":%.2f}\n", st, gr); }

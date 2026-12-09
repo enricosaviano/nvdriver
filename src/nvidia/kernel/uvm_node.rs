@@ -25,6 +25,13 @@ unsafe extern "C" {
         cpu_out: *mut *mut c_void,
     ) -> i32;
     fn nv_rs_uvm_free_pt_page_for_dev(dev_ptr: *mut c_void, cpu_ptr: *mut c_void, dma_addr: u64);
+    fn nv_rs_uvm_vid_pool_init(gpu_id: u32, bar1_offset: u64, vram_offset: u64, bytes: u64) -> i32;
+    fn nv_rs_uvm_alloc_vid_pt_page(
+        gpu_id: u32,
+        vram_out: *mut u64,
+        cpu_out: *mut *mut c_void,
+    ) -> i32;
+    fn nv_rs_uvm_free_vid_pt_page(cpu_ptr: *mut c_void);
     fn nv_rs_uvm_alloc_pt_page(phys_out: *mut u64, cpu_out: *mut *mut c_void) -> i32;
     fn nv_rs_uvm_free_pt_page(cpu_ptr: *mut c_void);
     fn nv_rs_uvm_cpu_to_dma(gpu_id: u32, cpu_ptr: *mut c_void) -> u64;
@@ -66,6 +73,19 @@ struct PtPage {
     parent: u32,
     slot: u16,
     _level: u8,
+    /// In the GPU's video-memory page-table pool (`phys` is then a VRAM address).
+    vid: bool,
+}
+
+/// Frees a page-table page to the pool or to system memory, as it was allocated.
+unsafe fn free_pt_page(dev: *mut c_void, cpu: *mut c_void, phys: u64, vid: bool) {
+    unsafe {
+        if vid {
+            nv_rs_uvm_free_vid_pt_page(cpu);
+        } else {
+            nv_rs_uvm_free_pt_page_for_dev(dev, cpu, phys);
+        }
+    }
 }
 
 /// Dynamically scaled 5-level GV100 sysmem GPU page-table tree (PDE3 -> PDE2 -> PDE1 -> PDE0 -> 4K PTE).
@@ -77,6 +97,8 @@ struct SysmemPageTree {
     gpu_id: u32,
     dev: *mut c_void,
     root_phys: u64,
+    /// Pages come from the GPU's video-memory pool first (`rmapi_node::gp104_pt_pool`).
+    vid_pool: bool,
     pages: KernelVec<PtPage>,
     /// Last child found under a parent of each level. A hint only: `find_child`
     /// re-checks index, parent and slot, so a stale entry (after `clear_and_free`)
@@ -96,6 +118,7 @@ impl SysmemPageTree {
             gpu_id: 0,
             dev: ptr::null_mut(),
             root_phys: 0,
+            vid_pool: false,
             pages: KernelVec::new(),
             last_child: core::cell::Cell::new([0; 5]),
         }
@@ -104,7 +127,10 @@ impl SysmemPageTree {
     fn alloc_page(&mut self, parent: u32, slot: u16, level: u8) -> Option<usize> {
         let mut phys = 0u64;
         let mut cpu: *mut c_void = ptr::null_mut();
-        if unsafe { nv_rs_uvm_alloc_pt_page_for_dev(self.dev, &mut phys, &mut cpu) } != 0 {
+        // the pool when there is one, system memory once it is full
+        let vid = self.vid_pool
+            && unsafe { nv_rs_uvm_alloc_vid_pt_page(self.gpu_id, &mut phys, &mut cpu) } == 0;
+        if !vid && unsafe { nv_rs_uvm_alloc_pt_page_for_dev(self.dev, &mut phys, &mut cpu) } != 0 {
             return None;
         }
         let Some(idx) = self.pages.push(PtPage {
@@ -113,8 +139,9 @@ impl SysmemPageTree {
             parent,
             slot,
             _level: level,
+            vid,
         }) else {
-            unsafe { nv_rs_uvm_free_pt_page_for_dev(self.dev, cpu, phys) };
+            unsafe { free_pt_page(self.dev, cpu, phys, vid) };
             return None;
         };
         Some(idx)
@@ -125,6 +152,10 @@ impl SysmemPageTree {
             return true;
         }
         self.dev = unsafe { nv_rs_uvm_dev_get(gpu_id) };
+        self.gpu_id = gpu_id;
+        self.vid_pool = unsafe { rmapi_node::gp104_pt_pool(gpu_id) }.is_some_and(
+            |(bar1, vram, bytes)| unsafe { nv_rs_uvm_vid_pool_init(gpu_id, bar1, vram, bytes) } == 0,
+        );
         if let Some(root) = self.alloc_page(u32::MAX, 0, 0) {
             self.token = token;
             self.owner = unsafe { *ptr::addr_of!(CURRENT_UVM_FILE) };
@@ -137,6 +168,8 @@ impl SysmemPageTree {
                 unsafe { nv_rs_uvm_dev_put(self.dev) };
                 self.dev = ptr::null_mut();
             }
+            self.gpu_id = 0;
+            self.vid_pool = false;
             false
         }
     }
@@ -145,7 +178,7 @@ impl SysmemPageTree {
         let dev = self.dev;
         for page in self.pages.iter() {
             if !page.cpu.is_null() {
-                unsafe { nv_rs_uvm_free_pt_page_for_dev(dev, page.cpu, page.phys) };
+                unsafe { free_pt_page(dev, page.cpu, page.phys, page.vid) };
             }
         }
         self.pages.clear_and_free();
@@ -156,6 +189,7 @@ impl SysmemPageTree {
         self.token = 0;
         self.gpu_id = 0;
         self.root_phys = 0;
+        self.vid_pool = false;
         self.active = false;
         self.globals_mapped = false;
     }
@@ -196,19 +230,20 @@ impl SysmemPageTree {
         self.last_child.set(last);
         let slice = self.pages.as_slice();
         let child_phys = slice[child].phys;
+        let child_vid = slice[child].vid;
         let parent_cpu = slice[parent].cpu;
         if level == 4 {
             // PDE0 entries are 16 bytes: low 8 B has IS_PDE (bit 0 = 0 for PDE),
             // upper 8 B points to the 4K PTE table. Clear low 8 B in case a 2M PTE
             // previously lived in this slot.
-            let pde = mmu_v2::make_dual_pde_small(child_phys, false);
+            let pde = mmu_v2::make_dual_pde_small(child_phys, child_vid);
             let slot_off = u32::from(slot) * 16;
             unsafe {
                 nv_rs_uvm_write64(parent_cpu, slot_off, 0);
                 nv_rs_uvm_write64(parent_cpu, slot_off + 8, pde);
             }
         } else {
-            let pde = mmu_v2::make_single_pde(child_phys, false);
+            let pde = mmu_v2::make_single_pde(child_phys, child_vid);
             unsafe { nv_rs_uvm_write64(parent_cpu, u32::from(slot) * 8, pde) };
         }
         Some(child)
@@ -692,7 +727,16 @@ impl Backend for KernelUvmBackend {
         }
         let client = (gpu_va_space >> 32) as u32;
         let handle = gpu_va_space as u32;
-        Ok(unsafe { rmapi_node::set_vaspace_page_directory(client, handle, Some(tree.root_phys)) })
+        let root_vid = tree.pages.as_slice().first().is_some_and(|root| root.vid);
+        Ok(unsafe {
+            rmapi_node::set_vaspace_page_directory_full(
+                client,
+                handle,
+                Some(tree.root_phys),
+                512,
+                !root_vid,
+            )
+        })
     }
 
     fn destroy_gpu_va_space(&mut self, gpu_va_space: u64) -> Result<(), Unavailable> {
@@ -756,10 +800,13 @@ impl Backend for KernelUvmBackend {
             0
         };
         let pte_is_video = is_video && !is_peer_vram;
-        let (mut prot, mut cached) = mmu_v2::decode_external_attrs(
+        let gpu_cacheable =
+            !is_video && unsafe { rmapi_node::memory_gpu_cacheable(memory.client, memory.object) };
+        let (mut prot, mut cached) = mmu_v2::decode_external_attrs_cacheable(
             attributes.mapping_type,
             attributes.caching_type,
             pte_is_video,
+            gpu_cacheable,
         );
         if is_peer_vram {
             // Peer VRAM (`NV_MMU_VER2_PTE_APERTURE_PEER_MEMORY`): uncached in local L2 (`VOL=1`).

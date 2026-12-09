@@ -10,6 +10,9 @@
 #include <linux/version.h>
 #include <linux/mm.h>
 #include <linux/module.h>
+#include <linux/io.h>
+#include <linux/pci.h>
+#include <linux/bitmap.h>
 #include <linux/mutex.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
@@ -64,6 +67,9 @@ void *nv_rs_uvm_dev_get(u32 gpu_id);
 void nv_rs_uvm_dev_put(void *dev_ptr);
 int nv_rs_uvm_alloc_pt_page_for_dev(void *dev_ptr, u64 *dma_out, void **cpu_out);
 void nv_rs_uvm_free_pt_page_for_dev(void *dev_ptr, void *cpu_ptr, u64 dma_addr);
+int nv_rs_uvm_vid_pool_init(u32 gpu_id, u64 bar1_offset, u64 vram_offset, u64 bytes);
+int nv_rs_uvm_alloc_vid_pt_page(u32 gpu_id, u64 *vram_out, void **cpu_out);
+void nv_rs_uvm_free_vid_pt_page(void *cpu_ptr);
 int nv_rs_uvm_alloc_pt_page(u64 *phys_out, void **cpu_out);
 void nv_rs_uvm_free_pt_page(void *cpu_ptr);
 int nv_rs_uvm_alloc_fault_ring(u32 gpu_id, u64 *dma_out, void **cpu_out,
@@ -180,6 +186,143 @@ int nv_rs_uvm_alloc_pt_page_for_dev(void *dev_ptr, u64 *dma_out, void **cpu_out)
         return 0;
     }
     return nv_rs_uvm_alloc_pt_page(dma_out, cpu_out);
+}
+
+/*
+ * Video-memory page-table pool. The original keeps every level of a channel's GPU page
+ * tables in video memory (observed on GP104: PDB and all PDEs with aperture VIDEO); a host
+ * TLB miss then walks the tree from the L2 instead of across PCIe. The pool is one
+ * contiguous VRAM range the caller reserved out of the RM heap, reached by the CPU through
+ * the BAR1 identity window and written with uncached MMIO stores.
+ */
+#define NV_RS_UVM_VPOOL_PAGE 4096u
+static void __iomem *nv_rs_uvm_vpool;
+static u64 nv_rs_uvm_vpool_vram;
+static u64 nv_rs_uvm_vpool_bytes;
+static u32 nv_rs_uvm_vpool_gpu = U32_MAX;
+static unsigned long *nv_rs_uvm_vpool_used;
+static DEFINE_SPINLOCK(nv_rs_uvm_vpool_lock);
+
+static bool nv_rs_uvm_in_vpool(const void *cpu_ptr)
+{
+    const u8 *base = (const u8 __force *)nv_rs_uvm_vpool;
+    return base && (const u8 *)cpu_ptr >= base &&
+           (const u8 *)cpu_ptr < base + nv_rs_uvm_vpool_bytes;
+}
+
+/* Maps VRAM [vram_offset, vram_offset + bytes), which BAR1 shows at bar1_offset, as the
+ * page-table pool of gpu_id. Returns 0 when the pool is (already) there for this GPU. */
+int nv_rs_uvm_vid_pool_init(u32 gpu_id, u64 bar1_offset, u64 vram_offset, u64 bytes)
+{
+    struct device *dev;
+    struct pci_dev *pdev;
+    unsigned long pages = (unsigned long)(bytes / NV_RS_UVM_VPOOL_PAGE);
+    unsigned long *used;
+    void __iomem *io;
+    int error = 0;
+
+    if (!bytes || ((bar1_offset | vram_offset | bytes) & (NV_RS_UVM_VPOOL_PAGE - 1)))
+        return -EINVAL;
+    if (READ_ONCE(nv_rs_uvm_vpool))
+        return nv_rs_uvm_vpool_gpu == gpu_id ? 0 : -EBUSY;
+    dev = nv_rs_rmapi_gpu_device_get(gpu_id);
+    if (!dev)
+        return -ENODEV;
+    if (!dev_is_pci(dev)) {
+        put_device(dev);
+        return -ENODEV;
+    }
+    pdev = to_pci_dev(dev);
+    if (!(pci_resource_flags(pdev, 1) & IORESOURCE_MEM) ||
+        bar1_offset > pci_resource_len(pdev, 1) ||
+        bytes > pci_resource_len(pdev, 1) - bar1_offset) {
+        put_device(dev);
+        return -ERANGE;
+    }
+    used = bitmap_zalloc(pages, GFP_KERNEL);
+    io = used ? ioremap(pci_resource_start(pdev, 1) + bar1_offset, bytes) : NULL;
+    put_device(dev);
+    if (!io) {
+        bitmap_free(used);
+        return -ENOMEM;
+    }
+    spin_lock(&nv_rs_uvm_vpool_lock);
+    if (nv_rs_uvm_vpool) {
+        error = nv_rs_uvm_vpool_gpu == gpu_id ? 0 : -EBUSY;
+    } else {
+        nv_rs_uvm_vpool_used = used;
+        nv_rs_uvm_vpool_vram = vram_offset;
+        nv_rs_uvm_vpool_bytes = bytes;
+        nv_rs_uvm_vpool_gpu = gpu_id;
+        WRITE_ONCE(nv_rs_uvm_vpool, io);
+        used = NULL;
+        io = NULL;
+    }
+    spin_unlock(&nv_rs_uvm_vpool_lock);
+    if (io)
+        iounmap(io);
+    bitmap_free(used);
+    return error;
+}
+
+/* One zeroed 4 KiB pool page of gpu_id: its VRAM address and CPU (MMIO) pointer. */
+int nv_rs_uvm_alloc_vid_pt_page(u32 gpu_id, u64 *vram_out, void **cpu_out)
+{
+    unsigned long pages, index;
+    void __iomem *page;
+
+    if (!vram_out || !cpu_out)
+        return -EINVAL;
+    spin_lock(&nv_rs_uvm_vpool_lock);
+    if (!nv_rs_uvm_vpool || nv_rs_uvm_vpool_gpu != gpu_id) {
+        spin_unlock(&nv_rs_uvm_vpool_lock);
+        return -ENODEV;
+    }
+    pages = (unsigned long)(nv_rs_uvm_vpool_bytes / NV_RS_UVM_VPOOL_PAGE);
+    index = find_first_zero_bit(nv_rs_uvm_vpool_used, pages);
+    if (index >= pages) {
+        spin_unlock(&nv_rs_uvm_vpool_lock);
+        return -ENOMEM;
+    }
+    __set_bit(index, nv_rs_uvm_vpool_used);
+    page = nv_rs_uvm_vpool + (u64)index * NV_RS_UVM_VPOOL_PAGE;
+    spin_unlock(&nv_rs_uvm_vpool_lock);
+    memset_io(page, 0, NV_RS_UVM_VPOOL_PAGE);
+    wmb();
+    *vram_out = nv_rs_uvm_vpool_vram + (u64)index * NV_RS_UVM_VPOOL_PAGE;
+    *cpu_out = (void __force *)page;
+    return 0;
+}
+
+void nv_rs_uvm_free_vid_pt_page(void *cpu_ptr)
+{
+    unsigned long index;
+
+    spin_lock(&nv_rs_uvm_vpool_lock);
+    if (nv_rs_uvm_in_vpool(cpu_ptr)) {
+        index = (unsigned long)(((u8 *)cpu_ptr - (u8 __force *)nv_rs_uvm_vpool) /
+                                NV_RS_UVM_VPOOL_PAGE);
+        __clear_bit(index, nv_rs_uvm_vpool_used);
+    }
+    spin_unlock(&nv_rs_uvm_vpool_lock);
+}
+
+static void nv_rs_uvm_vid_pool_fini(void)
+{
+    void __iomem *io;
+    unsigned long *used;
+
+    spin_lock(&nv_rs_uvm_vpool_lock);
+    io = nv_rs_uvm_vpool;
+    used = nv_rs_uvm_vpool_used;
+    nv_rs_uvm_vpool = NULL;
+    nv_rs_uvm_vpool_used = NULL;
+    nv_rs_uvm_vpool_bytes = 0;
+    nv_rs_uvm_vpool_gpu = U32_MAX;
+    spin_unlock(&nv_rs_uvm_vpool_lock);
+    if (io)
+        iounmap(io);
+    bitmap_free(used);
 }
 
 void nv_rs_uvm_free_pt_page_for_dev(void *dev_ptr, void *cpu_ptr, u64 dma_addr)
@@ -372,6 +515,10 @@ void nv_rs_uvm_unmap_gpu_dev(struct device *dev)
 void nv_rs_uvm_write32(void *cpu_ptr, u32 offset, u32 val)
 {
     if (cpu_ptr && offset <= PAGE_SIZE - sizeof(u32)) {
+        if (nv_rs_uvm_in_vpool(cpu_ptr)) {
+            writel(val, (u8 __iomem __force *)cpu_ptr + offset);
+            return;
+        }
         smp_wmb();
         WRITE_ONCE(*(u32 *)((u8 *)cpu_ptr + offset), val);
     }
@@ -410,8 +557,14 @@ void nv_rs_uvm_free_pt_page(void *cpu_ptr)
 
 void nv_rs_uvm_write64(void *cpu_ptr, u32 offset, u64 val)
 {
-    if (cpu_ptr && offset <= PAGE_SIZE - sizeof(u64))
+    if (cpu_ptr && offset <= PAGE_SIZE - sizeof(u64)) {
+        if (nv_rs_uvm_in_vpool(cpu_ptr)) {
+            /* one 64-bit store: a PTE is never seen half written */
+            writeq(val, (u8 __iomem __force *)cpu_ptr + offset);
+            return;
+        }
         WRITE_ONCE(*(u64 *)((u8 *)cpu_ptr + offset), val);
+    }
 }
 
 int nv_rs_uvm_insert_page(void *vma_ptr, u64 addr, void *cpu_ptr)
@@ -649,4 +802,5 @@ void nv_rs_uvm_node_exit(void)
     nv_rs_uvm_node_cleanup();
     mutex_unlock(&nv_rs_uvm_lock);
     nv_rs_uvm_drain_cpu_dma_ht();
+    nv_rs_uvm_vid_pool_fini();
 }

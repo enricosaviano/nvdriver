@@ -409,6 +409,39 @@ pub(crate) unsafe fn gpu_is_gp104(gpu_id: u32) -> bool {
     }
 }
 
+/// VRAM a GP104 keeps for UVM page-table pages: `[GP104_PT_POOL_VRAM, + GP104_PT_POOL_BYTES)`,
+/// between the internal USERD slots (first MiB) and the RM heap, inside the BAR1 identity
+/// window. The original keeps every level of a channel's page tables in video memory
+/// (`[O]` P104: PDB 0x201c30, PDEs aperture VIDEO); in system memory each host TLB miss
+/// walks the tree across PCIe, about 0.9 us per pushbuffer submission.
+pub(crate) const GP104_PT_POOL_VRAM: u64 = 0x10_0000;
+pub(crate) const GP104_PT_POOL_BYTES: u64 = 0x200_0000;
+
+/// `(BAR1 offset, VRAM offset, bytes)` of `gpu_id`'s page-table pool when it has one: a
+/// GP104 whose BAR1 identity window is up.
+#[cfg(not(nv_rs_edu_guest))]
+pub(crate) unsafe fn gp104_pt_pool(gpu_id: u32) -> Option<(u64, u64, u64)> {
+    unsafe {
+        if !gpu_is_gp104(gpu_id) {
+            return None;
+        }
+    }
+    let base = bar1_identity_base(gpu_id);
+    if base == 0 {
+        return None;
+    }
+    Some((
+        base.checked_add(GP104_PT_POOL_VRAM)?,
+        GP104_PT_POOL_VRAM,
+        GP104_PT_POOL_BYTES,
+    ))
+}
+
+#[cfg(nv_rs_edu_guest)]
+pub(crate) unsafe fn gp104_pt_pool(_gpu_id: u32) -> Option<(u64, u64, u64)> {
+    None
+}
+
 /// Cross-node lookup of `gpu_id` by device-node `minor` number.
 #[cfg(not(nv_rs_edu_guest))]
 pub(crate) unsafe fn gpu_id_of_minor(minor: u8) -> Option<u32> {
@@ -442,6 +475,32 @@ pub(crate) unsafe fn lookup_memory(client: u32, handle: u32) -> Option<(bool, u3
             _ => None,
         }
     }
+}
+
+/// Whether a `0x3e` system-memory object was allocated GPU-cacheable
+/// (`NVOS32_ATTR2_GPU_CACHEABLE_YES`); false for anything else.
+#[cfg(not(nv_rs_edu_guest))]
+pub(crate) unsafe fn memory_gpu_cacheable(client: u32, handle: u32) -> bool {
+    unsafe {
+        let ptr = RMAPI_NODE_PTR;
+        if ptr.is_null() {
+            return false;
+        }
+        (&*ptr).classes.memory.find(client, handle).is_some_and(|obj| {
+            matches!(
+                obj.backing,
+                nv_rs_core::rmapi::memory::Backing::System {
+                    gpu_cacheable: true,
+                    ..
+                }
+            )
+        })
+    }
+}
+
+#[cfg(nv_rs_edu_guest)]
+pub(crate) unsafe fn memory_gpu_cacheable(_client: u32, _handle: u32) -> bool {
+    false
 }
 
 /// Commits or revokes the UVM page directory on an externally owned `0x90f1` VA space.
@@ -689,8 +748,13 @@ pub(crate) unsafe fn activate_runtime(
         if let Some(facts) = node.gpus.facts_mut(gpu_id) {
             // GP104 channels made without client USERD memory use the internal 512-byte
             // slot `chid * 0x200` (`rmapi::channel`); the first MiB of VRAM holds those
-            // slots inside the BAR1 identity window and stays out of the RM heap.
-            let base = if facts.is_gp104() { 0x10_0000 } else { 0 };
+            // slots inside the BAR1 identity window and stays out of the RM heap, and the
+            // UVM page-table pool follows it.
+            let base = if facts.is_gp104() {
+                GP104_PT_POOL_VRAM + GP104_PT_POOL_BYTES
+            } else {
+                0
+            };
             facts.video = Some(nv_rs_core::rmapi::memory::VideoRegion {
                 base,
                 last: video_last,

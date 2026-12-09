@@ -176,6 +176,20 @@ pub const fn decode_external_attrs(
     caching_type: u32,
     is_video: bool,
 ) -> (Protection, bool) {
+    decode_external_attrs_cacheable(mapping_type, caching_type, is_video, false)
+}
+
+/// [`decode_external_attrs`] for memory whose descriptor may be GPU-cacheable: with
+/// `UvmGpuCachingTypeDefault` the RM side (`nvGpuOpsGetExternalAllocPtes`) takes the
+/// memory descriptor's GPU cache attribute, which a system-memory allocation made with
+/// `NVOS32_ATTR2_GPU_CACHEABLE_YES` has set (`[O]` P104: libcuda's 2 MiB attr2=5 buffer is
+/// mapped VOL=0 by the original), so the L2 caches it like video memory.
+pub const fn decode_external_attrs_cacheable(
+    mapping_type: u32,
+    caching_type: u32,
+    is_video: bool,
+    gpu_cacheable: bool,
+) -> (Protection, bool) {
     let prot = match mapping_type {
         3 => Protection::ReadOnly,
         2 => Protection::ReadWrite,
@@ -185,8 +199,8 @@ pub const fn decode_external_attrs(
     let cached = match caching_type {
         1 => false, // ForceUncached
         2 => true,  // ForceCached
-        // 0 = Default: vidmem is cached in L2, sysmem is uncached (volatile)
-        _ => is_video,
+        // 0 = Default: vidmem is cached in L2, sysmem only when its allocation asked for it
+        _ => is_video || gpu_cacheable,
     };
     (prot, cached)
 }
@@ -194,6 +208,17 @@ pub const fn decode_external_attrs(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_caching_follows_the_gpu_cacheable_attribute_of_sysmem() {
+        // Default: vidmem cached, sysmem uncached unless allocated GPU-cacheable
+        assert!(decode_external_attrs(0, 0, true).1);
+        assert!(!decode_external_attrs(0, 0, false).1);
+        assert!(decode_external_attrs_cacheable(0, 0, false, true).1);
+        // the forced types win over the attribute
+        assert!(!decode_external_attrs_cacheable(0, 1, false, true).1);
+        assert!(decode_external_attrs_cacheable(0, 2, false, false).1);
+    }
 
     #[test]
     fn exact_pascal_volta_pte_encodings() {
