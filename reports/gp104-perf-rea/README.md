@@ -125,6 +125,15 @@ image digest), `egl_check.sh`, `egl_io.sh` (RM ioctl log through `ioctl_log.so`)
   `egl-io-stock.txt`) is `NV_ESC_RM_VID_HEAP_CONTROL` (0x4a, NVOS32 function 2) returning status
   0x56; nvidia_rs does not implement the NVOS32 heap escape. Smaller differences before it:
   NV0000 0x205/0x202 report sliStatus 0 and gpuFlags 0 where stock reports 1 and 1.
+- nvidia_rs `[G]` 2026-12-09 (`egl-io-rust22.txt`): **the NVIDIA EGL context is created and
+  current** (renderer "NVIDIA P104-100/PCIe", OpenGL ES 3.2 NVIDIA 580.196.11). Fixed on the way,
+  each from REA plus the stock reply: NVOS32 ALLOC_SIZE/FREE, device caps tables, FB info v1,
+  zcull, FB regions, NV0000 0x204/0x301/0xd02, class 0x3f, ALLOC_MEMORY 0x40 -> 0xc2 (a
+  descriptor that takes no frames), shared virtual heap for a duplicated 0x90f1, ALLOC_CONTEXT_DMA2,
+  0x9096, graphics classes 0x902d/0xa140/0xc197, CE caps/PCE mask, partner list, 0x9072 refused.
+  egl_bench then crashes in libnvidia-eglcore (read at address 4). Remaining divergences:
+  0x801707, NV0000 0x102 (CPU info), 0x20810107, 0x202/0x205 flags, compressed kind 0xdb
+  (no comptags yet). Details in HANDOFF.
 
 ## PCIe link speed (2026-12-03): Gen1 is locked in the link capability
 
