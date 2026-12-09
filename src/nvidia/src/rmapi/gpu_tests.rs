@@ -3299,6 +3299,7 @@ fn wave9_r620_resized_controls_and_multigen_gsp_ucode_names() {
             watchdog: crate::rmapi::providers::kernel_rc::Requests::default(),
             va_mode: 0,
             va_plain: false,
+            va_size: 0,
         })
         .unwrap();
     node.classes
@@ -3313,6 +3314,7 @@ fn wave9_r620_resized_controls_and_multigen_gsp_ucode_names() {
             watchdog: crate::rmapi::providers::kernel_rc::Requests::default(),
             va_mode: 0,
             va_plain: false,
+            va_size: 0,
         })
         .unwrap();
     let mut ctrl_gv = [0u8; 32];

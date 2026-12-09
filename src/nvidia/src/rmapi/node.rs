@@ -1465,10 +1465,64 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
             escape::RM_ALLOC_MEMORY if word(top, 12) == memory::CLASS_OS_DESCRIPTOR => {
                 self.alloc_os_descriptor(os, engine, caller, top)
             }
-            escape::RM_ALLOC_MEMORY
-                if matches!(word(top, 12), memory::CLASS_SYSTEM | memory::CLASS_VIDEO) =>
-            {
+            // 0x40 (`_nv015904rm`): RM allocates 0xc2 NV01_MEMORY_LOCAL_PHYSICAL with zeroed
+            // parameters, whatever the flags, and the limit is its memSize - 1.
+            escape::RM_ALLOC_MEMORY if word(top, 12) == memory::CLASS_VIDEO => {
+                let mut req = Alloc {
+                    root: word(top, 0),
+                    parent: word(top, 4),
+                    new: word(top, 8),
+                    class: memory::CLASS_LOCAL_PHYSICAL,
+                    flags: 0,
+                };
+                let mut block = [0u8; 0x18];
+                let mut bound = Bound {
+                    classes: &mut self.classes,
+                    gpus: &mut self.gpus,
+                    os,
+                    engine,
+                    nested: &mut [],
+                };
+                let rc = self
+                    .server
+                    .alloc(caller, &mut req, true, &mut block, &mut bound);
+                set_word(top, 8, req.new);
+                if rc == status::OK {
+                    let limit = quad(&block, 0).wrapping_sub(1);
+                    top[0x20..0x28].copy_from_slice(&limit.to_le_bytes());
+                }
+                rc
+            }
+            escape::RM_ALLOC_MEMORY if word(top, 12) == memory::CLASS_SYSTEM => {
                 self.alloc_legacy_memory(os, engine, caller, top)
+            }
+            // 0x3f (`_nv015903rm`): only with NVOS02 flags 17:16 == 1; the limit reads
+            // 0xffffffff and RM allocates the class without parameters.
+            escape::RM_ALLOC_MEMORY if word(top, 12) == memory::CLASS_LOCAL_PRIVILEGED => {
+                if word(top, 16) >> 16 & 3 != 1 {
+                    status::INVALID_FLAGS
+                } else {
+                    top[0x20..0x28].copy_from_slice(&0xffff_ffffu64.to_le_bytes());
+                    let mut req = Alloc {
+                        root: word(top, 0),
+                        parent: word(top, 4),
+                        new: word(top, 8),
+                        class: memory::CLASS_LOCAL_PRIVILEGED,
+                        flags: 0,
+                    };
+                    let mut bound = Bound {
+                        classes: &mut self.classes,
+                        gpus: &mut self.gpus,
+                        os,
+                        engine,
+                        nested: &mut [],
+                    };
+                    let rc = self
+                        .server
+                        .alloc(caller, &mut req, false, &mut [], &mut bound);
+                    set_word(top, 8, req.new);
+                    rc
+                }
             }
             escape::RM_ALLOC_MEMORY => status::INVALID_CLASS,
             // 0x28 NV_ESC_RM_ALLOC_OBJECT (`_nv000637rm`): NVOS05_PARAMETERS { hRoot, hParent, hNew, hClass, status }.

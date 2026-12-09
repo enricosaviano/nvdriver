@@ -2432,6 +2432,58 @@ fn gp104_device_caps(cmd: u32, params: &[u8], nested: &mut [u8]) -> NvStatus {
     status::OK
 }
 
+/// 0x20801206 `NV2080_CTRL_CMD_GR_GET_ZCULL_INFO` (`_nv058184rm`): a copy of the 0x28-byte
+/// zcull block of the GR static info. GP104 `[O]` (P104-100, `egl-io-stock7.txt`).
+pub const CMD_GR_ZCULL_INFO: u32 = 0x2080_1206;
+const GP104_ZCULL_INFO: [u32; 10] = [
+    0xf0, 0x20, 0xf00, 0x1400, 0x80, 0xc0, 0x480, 0x10, 0xf0, 0x40,
+];
+
+/// 0x20801320 `NV2080_CTRL_CMD_FB_GET_FB_REGION_INFO` (`_nv057663rm`, 904 bytes): the count,
+/// then 16 records of 0x38 bytes from +8 (base, limit, reserved, performance, compressed,
+/// ISO, protected, 18 blacklist bytes, padding). A region without ISO blacklists bytes
+/// +0x22/+0x24/+0x27 of its record; the unused records are zero with every blacklist byte set.
+pub const CMD_FB_REGION_INFO: u32 = 0x2080_1320;
+
+/// The GP104 region table `[O]` (P104-100): one region, base 0, limit 0x1_fad4_ffff,
+/// performance 8, compressed and ISO.
+fn fb_region_info_gp104(params: &mut [u8]) -> NvStatus {
+    if params.len() < 0x388 {
+        return status::INVALID_PARAM_STRUCT;
+    }
+    clear(&mut params[..0x388]);
+    put(params, 0, 1);
+    let limit: u64 = 0x1_fad4_ffff;
+    put(params, 0x10, limit as u32);
+    put(params, 0x14, (limit >> 32) as u32);
+    put(params, 0x20, 8);
+    params[0x24] = 1;
+    params[0x25] = 1;
+    for record in 1..16 {
+        let start = 8 + 0x38 * record;
+        for byte in &mut params[start + 0x1f..start + 0x31] {
+            *byte = core::hint::black_box(1);
+        }
+    }
+    status::OK
+}
+
+/// Device flags `_nv022268rm` turns into attributes of the default space without changing
+/// its shape: RETRY_PTE_ALLOC_IN_SYS (0x4 -> 0x20), VASPACE_SIZE (0x8, the limit) and
+/// 0x1000 (-> 0x4000 when the chip has the feature). `[O]` EGL's second device, flags
+/// 0x100c with a 1 TiB size, answers 0x801806.
+const DEVICE_DEFAULT_SPACE_FLAGS: u32 =
+    DEVICE_FLAG_RETRY_PTE_ALLOC_IN_SYS | DEVICE_FLAG_VASPACE_SIZE | 0x1000;
+
+/// The default space of a plain device: the limit is `va_size - 1` with VASPACE_SIZE.
+fn device_default_space(device: &Entry) -> VaSpace {
+    let mut space = VaSpace::DEVICE_DEFAULT;
+    if device.va_size != 0 {
+        space.limit = device.va_size - 1;
+    }
+    space
+}
+
 /// `NV_DEVICE_ALLOCATION_FLAGS_RETRY_PTE_ALLOC_IN_SYS`.
 const DEVICE_FLAG_RETRY_PTE_ALLOC_IN_SYS: u32 = 0x4;
 const DEVICE_FLAG_VASPACE_SIZE: u32 = 0x8;
@@ -3830,6 +3882,9 @@ pub struct Entry {
     pub va_mode: u32,
     /// A device made without VA flags and sizes: its default address space is the plain one.
     pub va_plain: bool,
+    /// NV_DEVICE_ALLOCATION_FLAGS_VASPACE_SIZE: the default space ends at `va_size - 1`
+    /// (`_nv022268rm`, device +0x1d0); 0 keeps the plain limit.
+    pub va_size: u64,
 }
 
 /// Address spaces and ThirdPartyP2P objects a node can hold; a full table answers
@@ -4053,7 +4108,7 @@ impl<A: RmAlloc> Resolver for View<'_, A> {
             return match self.device {
                 Some(device) if device.va_mode != 2 && device.va_plain => Ok(SpaceInfo {
                     handle: 0,
-                    space: VaSpace::DEVICE_DEFAULT,
+                    space: device_default_space(&device),
                     directory: None,
                 }),
                 _ => Err(status::INVALID_STATE),
@@ -4186,10 +4241,15 @@ impl<const N: usize, A: RmAlloc> Bound<'_, N, A> {
             // `_nv022268rm` builds the default space lazily from these flags; RETRY_PTE_ALLOC_IN_SYS
             // (0x4 -> space flag 0x20) only says where a failed page-table allocation retries, so
             // the space keeps the plain shape (`[O]` EGL's device, flags 4, answers 0x801806).
-            va_plain: flags & !DEVICE_FLAG_RETRY_PTE_ALLOC_IN_SYS == 0
-                && va_size == 0
+            va_plain: flags & !DEVICE_DEFAULT_SPACE_FLAGS == 0
+                && (flags & DEVICE_FLAG_VASPACE_SIZE != 0 || va_size == 0)
                 && va_start == 0
                 && va_limit == 0,
+            va_size: if flags & DEVICE_FLAG_VASPACE_SIZE != 0 {
+                va_size
+            } else {
+                0
+            },
         })
     }
 
@@ -4222,6 +4282,7 @@ impl<const N: usize, A: RmAlloc> Bound<'_, N, A> {
             watchdog: Requests::default(),
             va_mode: 0,
             va_plain: false,
+            va_size: 0,
         })
     }
 
@@ -4241,7 +4302,8 @@ impl<const N: usize, A: RmAlloc> Bound<'_, N, A> {
         {
             return status::NOT_SUPPORTED;
         }
-        let default = (device.va_mode != 2 && device.va_plain).then_some(VaSpace::DEVICE_DEFAULT);
+        let default =
+            (device.va_mode != 2 && device.va_plain).then(|| device_default_space(&device));
         if get(params, 0) == 3 && device.va_mode != 2 && !device.va_plain {
             return status::NOT_SUPPORTED;
         }
@@ -4384,7 +4446,7 @@ impl<const N: usize, A: RmAlloc> Bound<'_, N, A> {
             if !device.va_plain {
                 return status::NOT_SUPPORTED;
             }
-            VaSpace::DEVICE_DEFAULT
+            device_default_space(device)
         } else {
             match self.classes.find(device.client, handle) {
                 None => return status::OBJECT_NOT_FOUND,
@@ -4512,6 +4574,58 @@ impl<const N: usize, A: RmAlloc> Bound<'_, N, A> {
         );
         if rc == status::OK {
             copy_block(&mut params[..memory::PARAMS], &reply);
+        }
+        rc
+    }
+
+    /// 0xc2 `NV01_MEMORY_LOCAL_PHYSICAL` (`_nv051383rm`, 24 bytes): a descriptor over the
+    /// whole framebuffer, without an allocation. `memSize` (+0) is written with the RAM
+    /// size; `format` (+8) is the PTE kind; `pageSize` (+0x10) selects 2 MiB / 512 MiB
+    /// pages. Nothing is taken from the allocator, so freeing it releases nothing.
+    fn physical_memory(&mut self, object: &ObjectRef, params: &mut [u8]) -> NvStatus {
+        let Some(device) = self.device_above(object) else {
+            return status::INVALID_OBJECT_PARENT;
+        };
+        let region = match self.gpus.facts_mut(device.gpu_id) {
+            Some(facts) if facts.boot0 != 0 => facts.video,
+            _ => None,
+        };
+        let Some(region) = region else {
+            return status::NOT_SUPPORTED;
+        };
+        if params.len() < 0x18 {
+            return status::INVALID_PARAM_STRUCT;
+        }
+        if !self.classes.memory.has_room() {
+            return status::INSUFFICIENT_RESOURCES;
+        }
+        let bytes = region.last.saturating_add(1).saturating_add(0x2000_0000);
+        let page = match quad(params, 0x10) {
+            0x20_0000 => 0x20_0000,
+            0x2000_0000 => 0x2000_0000,
+            _ => 0x1000,
+        };
+        let pte_kind = get(params, 8) as u8;
+        let rc = self.memory_entry(
+            object,
+            memory::Object {
+                client: object.client,
+                handle: object.handle,
+                gpu: device.gpu_id,
+                size: bytes,
+                backing: Backing::Video {
+                    offset: 0,
+                    bytes,
+                    page,
+                    pte_kind,
+                },
+                p2p: 0,
+                duped: true,
+            },
+        );
+        if rc == status::OK {
+            put(params, 0, bytes as u32);
+            put(params, 4, (bytes >> 32) as u32);
         }
         rc
     }
@@ -5167,6 +5281,7 @@ impl<const N: usize, A: RmAlloc> Bound<'_, N, A> {
             watchdog: Requests::default(),
             va_mode: 0,
             va_plain: false,
+            va_size: 0,
         })
     }
 }
@@ -5290,6 +5405,20 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
                 self.system_memory(object, &mut synth)
             }
             memory::CLASS_SUBDEVICE_MASTER => self.register_window(object, 0, 0x1000, false),
+            memory::CLASS_LOCAL_PHYSICAL => self.physical_memory(object, params),
+            // 0x3f NV01_MEMORY_LOCAL_PRIVILEGED (RegisterMemory, `_nv054035rm`): the whole of
+            // BAR0 as ADDR_REGMEM (`_nv043649rm`, size from `_nv039440rm(bus, 0)`).
+            memory::CLASS_LOCAL_PRIVILEGED => {
+                let bar0 = self
+                    .device_above(object)
+                    .and_then(|device| self.gpus.facts_mut(device.gpu_id))
+                    .and_then(|facts| facts.bars)
+                    .map_or(0, |bars| bars.bar0_size);
+                if bar0 == 0 {
+                    return status::NOT_SUPPORTED;
+                }
+                self.register_window(object, 0, bar0, false)
+            }
             channel::CLASS_GROUP => self.channel_group(object, params, scope),
             channel::CLASS_SHARE => self.context_share(object, params),
             channel::CLASS_CHANNEL
@@ -5886,6 +6015,13 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
                 &gpu.live_ecc_per_fbpa_dbe,
                 params,
             ),
+            CMD_GR_ZCULL_INFO if gpu.is_gp104() => {
+                for (i, &word) in GP104_ZCULL_INFO.iter().enumerate() {
+                    put(params, 4 * i, word);
+                }
+                status::OK
+            }
+            CMD_FB_REGION_INFO if gpu.is_gp104() => fb_region_info_gp104(params),
             CMD_FB_INFO => match &gpu.bars {
                 Some(bars) => {
                     let usable_vram = gpu
@@ -7241,4 +7377,55 @@ fn virtual_pstate_info_gp104(params: &mut [u8]) -> NvStatus {
         put(params, base + 12, 0);
     }
     status::OK
+}
+
+#[cfg(test)]
+mod gp104_region_tests {
+    use super::*;
+
+    /// The P104 reply of 0x20801320 `[O]` (`egl-io-stock7.txt`, trailing zeros restored).
+    const STOCK: [&str; 29] = [
+        "01000000000000000000000000000000ffffd4fa010000000000000000000000",
+        "0800000001010000000000000000000000000000000000000000000000000000",
+        "0000000000000000000000000000000000000000000000000000000000000001",
+        "0101010101010101010101010101010101000000000000000000000000000000",
+        "0000000000000000000000000000000000000000000000010101010101010101",
+        "0101010101010101010000000000000000000000000000000000000000000000",
+        "0000000000000000000000000000000101010101010101010101010101010101",
+        "0100000000000000000000000000000000000000000000000000000000000000",
+        "0000000000000001010101010101010101010101010101010100000000000000",
+        "0000000000000000000000000000000000000000000000000000000000000001",
+        "0101010101010101010101010101010101000000000000000000000000000000",
+        "0000000000000000000000000000000000000000000000010101010101010101",
+        "0101010101010101010000000000000000000000000000000000000000000000",
+        "0000000000000000000000000000000101010101010101010101010101010101",
+        "0100000000000000000000000000000000000000000000000000000000000000",
+        "0000000000000001010101010101010101010101010101010100000000000000",
+        "0000000000000000000000000000000000000000000000000000000000000001",
+        "0101010101010101010101010101010101000000000000000000000000000000",
+        "0000000000000000000000000000000000000000000000010101010101010101",
+        "0101010101010101010000000000000000000000000000000000000000000000",
+        "0000000000000000000000000000000101010101010101010101010101010101",
+        "0100000000000000000000000000000000000000000000000000000000000000",
+        "0000000000000001010101010101010101010101010101010100000000000000",
+        "0000000000000000000000000000000000000000000000000000000000000001",
+        "0101010101010101010101010101010101000000000000000000000000000000",
+        "0000000000000000000000000000000000000000000000010101010101010101",
+        "0101010101010101010000000000000000000000000000000000000000000000",
+        "0000000000000000000000000000000101010101010101010101010101010101",
+        "0100000000000000",
+    ];
+
+    #[test]
+    fn fb_region_info_matches_the_stock_p104_reply() {
+        let mut expected = std::vec::Vec::new();
+        for line in STOCK {
+            for i in (0..line.len()).step_by(2) {
+                expected.push(u8::from_str_radix(&line[i..i + 2], 16).unwrap());
+            }
+        }
+        let mut params = [0xaau8; 0x388];
+        assert_eq!(fb_region_info_gp104(&mut params), status::OK);
+        assert_eq!(&params[..], &expected[..]);
+    }
 }

@@ -32,6 +32,10 @@ use crate::rmapi::status;
 use nv_rs_abi::NvStatus;
 
 pub const CLASS_VIDEO: u32 = 0x40;
+/// `NV01_MEMORY_LOCAL_PRIVILEGED`: the register-memory object over BAR0.
+pub const CLASS_LOCAL_PRIVILEGED: u32 = 0x3f;
+/// `NV01_MEMORY_LOCAL_PHYSICAL`: a descriptor over the whole framebuffer.
+pub const CLASS_LOCAL_PHYSICAL: u32 = 0xc2;
 pub const CLASS_SYSTEM: u32 = 0x3e;
 pub const CLASS_VIRTUAL: u32 = 0x50a0;
 pub const CLASS_OS_DESCRIPTOR: u32 = 0x71;

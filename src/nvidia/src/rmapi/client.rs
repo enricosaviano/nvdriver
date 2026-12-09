@@ -51,6 +51,8 @@ pub const CMD_GET_PCI_INFO: u32 = 0x21b;
 pub const CMD_QUERY_DRAIN_STATE: u32 = 0x279;
 pub const CMD_MEMOP_ENABLE: u32 = 0x27b;
 pub const CMD_ACTIVE_DEVICE_IDS: u32 = 0x288;
+pub const CMD_DEVICE_IDS: u32 = 0x204;
+pub const CMD_GSYNC_ATTACHED_IDS: u32 = 0x301;
 pub const CMD_WAIT_ATTACH_NODES: u32 = 0x289;
 pub const CMD_BOOST_GROUP_INFO: u32 = 0xa04;
 pub const CMD_GET_ACCOUNTING_STATE: u32 = 0xb02;
@@ -601,6 +603,31 @@ pub fn active_device_ids<S: SystemView>(system: &S, params: &mut [u8]) -> NvStat
         count += 1;
     }
     put(params, 0, count as u32);
+    status::OK
+}
+
+/// 0x204 `NV0000_CTRL_CMD_GPU_GET_DEVICE_IDS` (`_nv019624rm` -> `_nv031396rm`, 4 bytes): the
+/// mask of device instances that have a GPU.
+pub fn device_ids<S: SystemView>(system: &S, params: &mut [u8]) -> NvStatus {
+    let mut mask = 0u32;
+    for index in 0..MAX_GPUS {
+        let Some(gpu) = system.attached(index) else {
+            break;
+        };
+        if gpu.device_instance < 32 {
+            mask |= 1 << gpu.device_instance;
+        }
+    }
+    put(params, 0, mask);
+    status::OK
+}
+
+/// 0x301 `NV0000_CTRL_CMD_GSYNC_GET_ATTACHED_IDS` (`_nv019653rm` -> `_nv034421rm`, 16 bytes):
+/// the ids of the attached G-Sync boards, the rest 0xffffffff. This driver attaches none.
+pub fn gsync_attached_ids(params: &mut [u8]) -> NvStatus {
+    for i in 0..4 {
+        put(params, 4 * i, INVALID_ID);
+    }
     status::OK
 }
 
