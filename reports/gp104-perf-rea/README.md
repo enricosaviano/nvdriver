@@ -163,7 +163,10 @@ Benchmarks with `--smp 6` (all six FX-6300 cores; earlier runs used 2):
 | Llama-3.2-3B Q4_K_M pp512 | 1337 | 1331 | **1482** |
 | Llama-3.2-3B Q4_K_M tg128 | **75.2** | 66.4–66.9 | 72.8 |
 
-Open: 3B decode is 12 % slower than stock at identical clocks (GPCPLL, VID 0x7a, MCLK 5005 read
+The tg128 gap was closed on 2026-12-09: 75.68 vs 75.67, and 83.55 with `gp104_oc=1`. See
+"3B decode gap closed" below.
+
+Closed later (2026-12-09, GPU-cacheable sysmem; see below). Was: 3B decode is 12 % slower than stock at identical clocks (GPCPLL, VID 0x7a, MCLK 5005 read
 from BAR0 during decode; stock draws 176 W). Ruled out: CPU (one spinning llama thread on both,
 no driver thread busy), governor/thermal steps, CUDA graphs (same gap on and off), the pageable
 logits copy (716 vs 721-741 µs), UVM mapping page size (weights 960 x 2 MiB PTEs), allocation
@@ -274,6 +277,46 @@ Fixes kept (parity, no measurable speed change):
   (was write-combined and reflected).
 - `facts.props.passthru` from `X86_FEATURE_HYPERVISOR` (GPU+0x4de6), so 0x800289 reports mode 1
   in a VM as stock does `[O]`.
+
+## 3B decode gap closed: GPU-cacheable sysmem (2026-12-09)
+
+Root cause: libcuda allocates one 2 MiB host buffer GPU-cacheable and reads it on every GPFIFO
+submission. Stock maps it with VOL=0 (L2-cached). We mapped it VOL=1, so each submission paid
+a PCIe round trip.
+- Evidence `[O]`: the stock `ALLOC 0x3e` has attr2=5 (`NVOS32_ATTR2_GPU_CACHEABLE_YES`). The
+  2 MiB `NV_ESC_RM_ALLOC_MEMORY` 0x71 pinned range has flags 0x40041010 (bit 18
+  `NVOS02_FLAGS_GPU_CACHEABLE`).
+- `tools/vm/gp104/pt_dump.py` dumps every mapping of the resident channel as runs. Output:
+  `decode-gap/ptdump-stock.txt` and `decode-gap/ptdump-rust-cacheable.txt`. Stock has both
+  mappings of this buffer at VOL=0; every other sysmem run is VOL=1 on both drivers.
+- Fix: a UVM external map with `UvmGpuCachingTypeDefault` now takes the allocation's
+  GPU-cacheable attribute. This covers `Backing::System` and the new
+  `Backing::UserPages::gpu_cacheable` (`decode_external_attrs_cacheable`).
+
+Pure GPU cost per submission (`launch2_probe`, 500 single memops queued behind ~12 ms of busy
+work):
+
+| | stock `[O]` | before `[G]` | after `[G]` |
+|---|---|---|---|
+| `wv32_gpu_us` (per memop) | 1.469 | 2.423 | 1.477 |
+| `waitv_gpu_us` (per memop) | 1.274 | 2.146 | 1.229 |
+| `empty_graph` | 0.67 | 0.92 | 0.63 |
+
+Llama-3.2-3B Q4_K_M, `--smp 6`, same session:
+
+| | stock | nvidia_rs default | nvidia_rs `gp104_oc=1` |
+|---|---|---|---|
+| tg128 | 75.67 ± 0.11 | **75.68 ± 0.01** | **83.55** |
+| pp512 | 1347 ± 22 | **1376** | **1533** |
+
+Ruled out on the way, each measured with no speed change:
+- Page tables in vidmem. It is now implemented as a 32 MiB BAR1 pool (`nv_rs_uvm_vid_pool_*`,
+  `GP104_PT_POOL_*`) and kept for parity. The `a2ff1393` title "page tables are the gap" was
+  wrong, and `ptwalk-rust.txt` came from an experimental no-VOL build.
+- Stock XVE values (0x8814c, 0x88144, 0x88a20, 0x88080 DevCtl).
+- PBDMA GP fetch-ahead (`pbdma_sample.py`): same distribution on both drivers.
+- USERD/BAR1 read latency (`bar_lat.c`), user mapping PAT types, clock gating, go-idle, SW
+  methods.
 
 ## Measured before the replay `[G]` vs `[O]`
 
