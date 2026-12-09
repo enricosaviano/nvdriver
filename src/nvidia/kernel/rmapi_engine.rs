@@ -2672,8 +2672,20 @@ impl LiveEngine {
                         ack_type: 1,
                         cache_level: 0,
                     });
-                for op in ops {
-                    self.exec_legacy_mmio(op);
+                // `_nv040639rm` (HAL +0x160): wait for PRI_FIFO_SPACE before the invalidate.
+                for _ in 0..10_000 {
+                    let v = self.rd32(0x10_0c80);
+                    if v == u32::MAX {
+                        return;
+                    }
+                    if v & 0x00ff_0000 != 0 {
+                        break;
+                    }
+                }
+                // `_nv040663rm` (HAL +0x168): the PDB words only without ALL_PDB, then the
+                // trigger and the wait for PRI_FIFO_EMPTY set (`ops[3]`).
+                for op in &ops[2..] {
+                    self.exec_legacy_mmio(*op);
                 }
                 self.flush_bus();
                 return;

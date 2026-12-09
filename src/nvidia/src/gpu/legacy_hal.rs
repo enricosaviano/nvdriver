@@ -307,7 +307,8 @@ pub mod mmu_v1 {
     use nv_rs_abi::NvStatus;
 
     pub const NV_PFB_PRI_MMU_CTRL: u32 = 0x0010_0c80;
-    pub const NV_PFB_PRI_MMU_CTRL_ATOMIC_CAPABILITY_BUSY_BIT: u32 = 1 << 15;
+    /// `NV_PFB_PRI_MMU_CTRL_PRI_FIFO_EMPTY` (bit 15): `_nv040663rm` loops until it is SET.
+    pub const NV_PFB_PRI_MMU_CTRL_PRI_FIFO_EMPTY: u32 = 1 << 15;
     pub const NV_PFB_PRI_MMU_INVALIDATE_PDB: u32 = 0x0010_0cb8;
     pub const NV_PFB_PRI_MMU_INVALIDATE: u32 = 0x0010_0cbc;
     /// `_nv041678rm`: `NV_PFB_CSTATUS` / `NV_USABLE_FB_SIZE_IN_MB` (`reg << 20`).
@@ -720,8 +721,8 @@ pub mod mmu_v1 {
             },
             MmioOp::Poll32 {
                 reg: NV_PFB_PRI_MMU_CTRL,
-                mask: NV_PFB_PRI_MMU_CTRL_ATOMIC_CAPABILITY_BUSY_BIT,
-                expect: 0,
+                mask: NV_PFB_PRI_MMU_CTRL_PRI_FIFO_EMPTY,
+                expect: NV_PFB_PRI_MMU_CTRL_PRI_FIFO_EMPTY,
             },
         ]
     }
@@ -1100,7 +1101,10 @@ pub mod mmu_v2_pascal {
     }
 
     /// Exact `_nv040941rm` + `_nv040663rm` Pascal TLB invalidation MMIO trace.
-    /// Writes BOTH `0x100cb8` (`INVALIDATE_PDB`) and `0x100cec` (`INVALIDATE_UPPER_PDB`).
+    /// Writes BOTH `0x100cb8` (`INVALIDATE_PDB`) and `0x100cec` (`INVALIDATE_UPPER_PDB`);
+    /// `_nv040663rm` sends them (through HAL +0x170) only when `ALL_PDB` (bit 1) is clear,
+    /// so a caller with `all_pdb` skips `ops[0..2]`. Before these ops the caller waits for
+    /// `NV_PFB_PRI_MMU_CTRL_PRI_FIFO_SPACE` (23:16) non-zero (`_nv040639rm`, HAL +0x160).
     pub fn encode_tlb_invalidate_mmio(p: TlbInvalidateParams) -> [MmioOp; 4] {
         let pdb_lo = (((p.pdb_phys >> 12) as u32) << 4) | ((p.pdb_is_sysmem as u32) << 1);
         let pdb_hi = ((p.pdb_phys >> 40) as u32) & 0x000f_ffff;
@@ -1130,10 +1134,11 @@ pub mod mmu_v2_pascal {
                 reg: NV_PFB_PRI_MMU_INVALIDATE,
                 val: inv_val,
             },
+            // `_nv040663rm` loops until `NV_PFB_PRI_MMU_CTRL_PRI_FIFO_EMPTY` (bit 15) is SET.
             MmioOp::Poll32 {
                 reg: NV_PFB_PRI_MMU_CTRL,
                 mask: 1 << 15,
-                expect: 0,
+                expect: 1 << 15,
             },
         ]
     }
@@ -2051,6 +2056,15 @@ mod tests {
             MmioOp::Write32 {
                 reg: 0x100cec,
                 val: 0x0000_0005
+            }
+        );
+        // `_nv040663rm` polls 0x100c80 until PRI_FIFO_EMPTY (bit 15) is set.
+        assert_eq!(
+            ops[3],
+            MmioOp::Poll32 {
+                reg: 0x100c80,
+                mask: 0x8000,
+                expect: 0x8000
             }
         );
 
