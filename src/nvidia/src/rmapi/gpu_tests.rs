@@ -3330,3 +3330,42 @@ fn wave9_r620_resized_controls_and_multigen_gsp_ucode_names() {
         Some(gb203_id)
     );
 }
+
+/// `[O]` stock 580 0x2080121b reply on the P104-100 (reports/gp104-perf-rea/decode-gap/
+/// iolp-stock.txt line 64): `{gpc, physical tpc, sm, global tpc, 0, 0, 0, 0, logical tpc}`.
+#[test]
+fn gp104_global_sm_order_matches_stock_p104() {
+    const STOCK: [[u16; 9]; 15] = [
+        [1, 1, 0, 0, 0, 0, 0, 0, 1],
+        [2, 1, 0, 1, 0, 0, 0, 0, 1],
+        [3, 1, 0, 2, 0, 0, 0, 0, 1],
+        [0, 0, 0, 3, 0, 0, 0, 0, 0],
+        [1, 0, 0, 4, 0, 0, 0, 0, 0],
+        [2, 0, 0, 5, 0, 0, 0, 0, 0],
+        [3, 0, 0, 6, 0, 0, 0, 0, 0],
+        [0, 2, 0, 7, 0, 0, 0, 0, 1],
+        [1, 3, 0, 8, 0, 0, 0, 0, 2],
+        [2, 3, 0, 9, 0, 0, 0, 0, 2],
+        [3, 3, 0, 10, 0, 0, 0, 0, 2],
+        [0, 1, 0, 11, 0, 0, 0, 0, 2],
+        [1, 2, 0, 12, 0, 0, 0, 0, 3],
+        [2, 2, 0, 13, 0, 0, 0, 0, 3],
+        [3, 2, 0, 14, 0, 0, 0, 0, 3],
+    ];
+    let mut order = [0u64; 4];
+    let mut phys = [0u64; 4];
+    for (slot, e) in STOCK.iter().enumerate() {
+        order[slot / 8] |= u64::from(e[0] << 5 | e[8]) << (8 * (slot % 8));
+        phys[slot / 8] |= u64::from(e[1]) << (8 * (slot % 8));
+    }
+    let mut params = [0xaau8; 0x2418];
+    let st = gr_global_sm_order_from_init([0x130, 0, 0], &order, Some(&phys), 15, &mut params);
+    assert_eq!(st, status::OK);
+    for (i, e) in STOCK.iter().enumerate() {
+        for (w, &want) in e.iter().enumerate() {
+            let got = u16::from_le_bytes([params[18 * i + 2 * w], params[18 * i + 2 * w + 1]]);
+            assert_eq!(got, want, "sm {i} word {w}");
+        }
+    }
+    assert_eq!(&params[0x2400..0x2404], &[15, 0, 15, 0]);
+}

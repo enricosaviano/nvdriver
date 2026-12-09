@@ -1298,7 +1298,7 @@ fn sequence(
         geometry.grinfo_544 << 16 | (geometry.grinfo_554 & 0xff) << 8 | geometry.grinfo_560 & 0xff,
     );
     if let Ok(Ok(())) = init {
-        record_sm_order(geometry);
+        record_sm_order(geometry, gr_chip(io.tables).gp104);
     }
     match init {
         Ok(Ok(())) => notes.note(NOTE_INIT_STATUS, 0),
@@ -1525,13 +1525,23 @@ fn fill_gp104_layout(geometry: &gr_init::Geometry) -> Option<&'static gr_golden:
 /// `NV2080_CTRL_CMD_GR_GET_GLOBAL_SM_ORDER`.
 static mut SM_ORDER: [u64; 4] = [0, 0, 0, 0];
 static mut SM_ORDER_LEN: u8 = 0;
+/// GP104: the `_nv032985rm` TPC position of each slot (stock `localTpcId`, 0xff if none).
+static mut SM_PHYS: [u64; 4] = [0, 0, 0, 0];
+static mut SM_PHYS_VALID: bool = false;
 
-fn record_sm_order(geometry: &gr_init::Geometry) {
+fn record_sm_order(geometry: &gr_init::Geometry, gp104: bool) {
     let total = (geometry.grinfo_550 as usize).min(32).min(geometry.sm_tpcs.len());
     let mut words = [0u64; 4];
+    let mut phys = [0u64; 4];
     for (slot, entry) in geometry.sm_tpcs.iter().take(total).enumerate() {
         let byte = u64::from((entry.gpc & 7) << 5 | (entry.tpc & 0x1f));
         words[slot / 8] |= byte << (8 * (slot % 8));
+        let physical = geometry
+            .records
+            .get(entry.gpc as usize)
+            .and_then(|record| gr_init::gp104_tpc_position(record, u32::from(entry.tpc)))
+            .map_or(0xff, |tpc| u64::from(tpc & 0xff));
+        phys[slot / 8] |= physical << (8 * (slot % 8));
     }
     // SAFETY: written only from the single first-open thread before the runtime is
     // activated; read by `sm_order` from that same thread afterwards.
@@ -1542,6 +1552,12 @@ fn record_sm_order(geometry: &gr_init::Geometry) {
         order[2] = words[2];
         order[3] = words[3];
         SM_ORDER_LEN = total as u8;
+        let physical = &mut *core::ptr::addr_of_mut!(SM_PHYS);
+        physical[0] = phys[0];
+        physical[1] = phys[1];
+        physical[2] = phys[2];
+        physical[3] = phys[3];
+        SM_PHYS_VALID = gp104;
     }
 }
 
@@ -1551,5 +1567,14 @@ pub(crate) fn sm_order() -> ([u64; 4], u8) {
     unsafe {
         let order = &*core::ptr::addr_of!(SM_ORDER);
         ([order[0], order[1], order[2], order[3]], SM_ORDER_LEN)
+    }
+}
+
+/// GP104: the TPC position per slot of `sm_order`, if recorded.
+pub(crate) fn sm_physical_tpcs() -> Option<[u64; 4]> {
+    // SAFETY: see `record_sm_order`.
+    unsafe {
+        let phys = &*core::ptr::addr_of!(SM_PHYS);
+        SM_PHYS_VALID.then_some([phys[0], phys[1], phys[2], phys[3]])
     }
 }

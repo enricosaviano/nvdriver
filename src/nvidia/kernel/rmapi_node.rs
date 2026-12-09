@@ -701,6 +701,10 @@ pub(crate) unsafe fn activate_runtime(
             let (order, len) = crate::gr_bringup::sm_order();
             facts.sm_order = order;
             facts.sm_order_len = len;
+            if let Some(phys) = crate::gr_bringup::sm_physical_tpcs() {
+                facts.sm_phys = phys;
+                facts.sm_phys_valid = true;
+            }
         }
         (&mut *ptr::addr_of_mut!(LIVE_ENGINES)).activate(
             gpu_id,

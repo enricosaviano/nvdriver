@@ -2484,6 +2484,10 @@ pub struct GpuFacts {
     /// `0x2080121b` then falls back to the floorsweeping walk.
     pub sm_order: [u64; 4],
     pub sm_order_len: u8,
+    /// GP104: `_nv032985rm` TPC position per `sm_order` slot (0xff if none); `0x2080121b`
+    /// then reports it as `localTpcId` and the logical TPC as word 8, as stock [O].
+    pub sm_phys: [u64; 4],
+    pub sm_phys_valid: bool,
     /// Hardware FBPA/L2 ECC enabled state from `0x9a050c` bit 0 (`NV_PFB_FBPA_ECC_CONTROL`).
     pub ecc_enabled: bool,
     /// Active GV100 NVLink link bitmask from `NV_PNVL_LINK_STATE` (`0xa10000 + 0x8000 * i`,
@@ -2672,6 +2676,8 @@ impl GpuFacts {
             // black_box keeps LLVM from merging the zeroing into a memset call.
             sm_order: [core::hint::black_box(0u64); 4],
             sm_order_len: core::hint::black_box(0),
+            sm_phys: [core::hint::black_box(0u64); 4],
+            sm_phys_valid: core::hint::black_box(false),
             ecc_enabled: false,
             active_nvlink_mask: 0,
             nvlink_links: [crate::gpu::nvlink::NvlinkLiveLinkInfo {
@@ -3509,10 +3515,12 @@ pub fn gr_global_sm_order_for_arch(
 /// 0x2080121b `NV2080_CTRL_CMD_GR_GET_GLOBAL_SM_ORDER` from the SM-id table the GR
 /// InitLocked built (`_nv033220rm`): slot `i` is global TPC `i`, its SMs follow each other,
 /// `{gpcId, localTpcId, localSmId, globalTpcId, 0...}` in 18-byte entries, the SM and TPC
-/// counts at +0x2400. Matches stock 580.178.04 on the P104-100 [O].
+/// counts at +0x2400. With `phys` (GP104) `localTpcId` is the `_nv032985rm` TPC position
+/// and word 8 the logical TPC, as stock 580 replies on the P104-100 [O].
 pub fn gr_global_sm_order_from_init(
     arch: [u32; 3],
     order: &[u64; 4],
+    phys: Option<&[u64; 4]>,
     len: u8,
     params: &mut [u8],
 ) -> NvStatus {
@@ -3527,7 +3535,15 @@ pub fn gr_global_sm_order_from_init(
                 break;
             }
             let base = usize::from(num_sm) * 18;
-            let words: [u16; 4] = [entry >> 8, entry & 0xff, sm, slot as u16];
+            let logical = entry & 0xff;
+            let (local, virt) = match phys {
+                Some(p) => {
+                    let b = (p[slot / 8] >> (8 * (slot % 8))) as u16 & 0xff;
+                    (if b == 0xff { 0xffff } else { b }, logical)
+                }
+                None => (logical, 0),
+            };
+            let words: [u16; 9] = [entry >> 8, local, sm, slot as u16, 0, 0, 0, 0, virt];
             for (w_idx, &w) in words.iter().enumerate() {
                 params[base + 2 * w_idx] = (w & 0xff) as u8;
                 params[base + 2 * w_idx + 1] = (w >> 8) as u8;
@@ -6238,7 +6254,14 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
                 None => status::NOT_SUPPORTED,
             },
             CMD_GR_GLOBAL_SM_ORDER if gpu.sm_order_len != 0 => {
-                gr_global_sm_order_from_init(gpu.arch(), &gpu.sm_order, gpu.sm_order_len, params)
+                let phys = gpu.sm_phys_valid.then_some(&gpu.sm_phys);
+                gr_global_sm_order_from_init(
+                    gpu.arch(),
+                    &gpu.sm_order,
+                    phys,
+                    gpu.sm_order_len,
+                    params,
+                )
             }
             CMD_GR_GLOBAL_SM_ORDER => match &gpu.gr_fs {
                 Some(fs) => gr_global_sm_order_for_arch(gpu.arch(), fs, params),

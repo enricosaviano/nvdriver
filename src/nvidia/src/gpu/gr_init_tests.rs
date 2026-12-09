@@ -1063,3 +1063,25 @@ fn the_p104_tile_map_is_the_stock_one() {
     assert_eq!(&map[..15], &want[..]);
     assert_eq!(map[15] & 7, 7);
 }
+
+/// `[O]` 0x2080121b reply of stock 580 on the P104-100 (decode-gap/iolp-stock.txt line 64):
+/// logical TPC (word 8) -> `localTpcId`. GPC0 PES masks {5, 2}, GPC1-3 {1, 0xa, 4}; the live
+/// fuse TPC masks are 0x1c / 0x1e and do not enter.
+#[test]
+fn the_p104_tpc_positions_are_the_stock_local_tpc_ids() {
+    let gpc0 = Record {
+        tpc_mask: 0x1c,
+        ppc_masks: [5, 2, 0],
+        ..Record::default()
+    };
+    let gpc1 = Record {
+        tpc_mask: 0x1e,
+        ppc_masks: [1, 0xa, 4],
+        ..Record::default()
+    };
+    let pos0: Vec<_> = (0..3).map(|t| gp104_tpc_position(&gpc0, t)).collect();
+    let pos1: Vec<_> = (0..4).map(|t| gp104_tpc_position(&gpc1, t)).collect();
+    assert_eq!(pos0, [Some(0), Some(2), Some(1)]);
+    assert_eq!(pos1, [Some(0), Some(1), Some(3), Some(2)]);
+    assert_eq!(gp104_tpc_position(&gpc0, 3), None);
+}

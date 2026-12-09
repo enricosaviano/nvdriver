@@ -271,6 +271,23 @@ fn gpc_mask<I: Io>(io: &mut I, bus: &Bus) -> Step<Result<u32, NvStatus>, I> {
     Ok(Ok(value & (1u32 << (count & 31)).wrapping_sub(1)))
 }
 
+/// GP104 position of logical TPC `tpc` in `record`, as `_nv032985rm` (GP104 Graphics
+/// `+0xa90`) computes it: PES-major over the PPC masks (`+0x30..`), compacted. Stock 580
+/// reports it as `localTpcId` of `NV2080_CTRL_CMD_GR_GET_GLOBAL_SM_ORDER` on the P104-100
+/// `[O]` (all 15 SMs; the RM table builder itself is not yet traced, `[A]` partial:
+/// `_nv033220rm` keeps the logical TPC at SM entry `+4`). `None` when no PPC holds it.
+pub fn gp104_tpc_position(record: &Record, tpc: u32) -> Option<u32> {
+    let bit = 1u32 << (tpc & 31);
+    let mut before = 0u32;
+    for mask in record.ppc_masks {
+        if mask & bit != 0 {
+            return Some(before + (mask & bit.wrapping_sub(1)).count_ones());
+        }
+        before += mask.count_ones();
+    }
+    None
+}
+
 /// `_nv033211rm` on a new object: the row offset and the map.
 fn tile_map(counts: &[u32], total: u32, map: &mut [u8; TILE_CAPACITY]) -> u32 {
     let row_offset = if total == 3 {
