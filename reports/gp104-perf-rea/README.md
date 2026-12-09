@@ -240,6 +240,35 @@ Stream-launch probe, later the same evening (`launch_probe.c` extended, `[O]` st
   payloads with handles/pointers masked (first hits: ctrl 0x1f0 returns 9 vs 1, ctrl 0x205) to
   find a capability that makes libcuda build a heavier stream-launch pushbuffer.
 
+Reply diff done (2026-12-09). Masked for handles, VAs and offsets, the only differing replies are:
+- `0x2080121b` GET_GLOBAL_SM_ORDER: stock reports the `_nv032985rm` PES position as localTpcId and
+  the logical TPC in word 8. Fixed, now byte-equal (`decode-gap/iolp-rust-smfix.txt`).
+- 0x1f0 featuresMask 9 vs 1, 0x205/0x202 sliStatus 1 vs 0 and gpuFlags bit 0: client caps, not fixed.
+- 0x20801218 / UVM_REGISTER_CHANNEL context size 0x9b6000 vs 0x6f000 (stock adds preemption buffers).
+- The UVM/ESC/ALLOC calls differ only in VAs, handles and VRAM offsets. libcuda gets the same
+  answers, so it builds the same launches. The +1 us is hardware or context state.
+- `stream_rsum_busy` after the SM-order fix is 4.88-4.94 us, unchanged.
+
+Context GR registers read again after the golden fix (`tools/vm/gp104/gr_all_peek.sh`, the 150
+registers of `gr_stock_all.txt`): 43 still differ, down from 103.
+- Most are VA-derived buffer bases: CB/pagepool/bundle 0x408004, 0x418810, 0x419848, 0x419b00,
+  0x419d44 and the 0x4046xx FE addresses.
+- The rest: 0x400504 (08080001 vs 0e0e0001), 0x404008 (0x900000 vs 0), 0x404630, 0x40462c,
+  0x4046c0.
+  - REA: no RM writer. `_nv032418rm`/`_nv032419rm` only dump 0x400504.
+  - The GP104 netlist (`0x11484f8`, regions 5/8) lists them as context registers with value 0.
+- Per-TPC 0x419dc4/0x419dc8: e528310d on stock, varying on rust. Not in the netlist, no RM scalar.
+- PFIFO: 0x2a70 bit 0 is the Pascal replayable fault buffer enable (`_nv040692rm`). Stock UVM
+  turns it on; we do not implement it yet. GR runlist has 11 entries on stock, 9 on rust.
+
+Upstream review (QuixiAI master `980e5454`, 1215 commits after our merge base, 2026-12-09):
+- Nothing there addresses the GP104 decode gap. Upstream's P104 bring-up is still stuck before
+  GO_IDLE.
+- #727: our Pascal and Maxwell TLB invalidate polled bit 15 of 0x100c80 for clear. Stock
+  `_nv040663rm` waits for it set, and `_nv040639rm` waits for FIFO space first. So every
+  invalidate ran out its 10000 reads. Fixed from REA in `885c4e5f`; decode unchanged at 66.06.
+- #569 (slab slot reuse) does not apply: our `Slab` has no free hint.
+
 Fixes kept (parity, no measurable speed change):
 - `NV_ESC_RM_MAP_MEMORY` of a `0xc06f` channel (USERD): uncached, flags 0x03000000 as stock `[O]`
   (was write-combined and reflected).
