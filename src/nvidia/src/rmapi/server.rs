@@ -1201,7 +1201,8 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
         let method = if let Some(method) = object_method(object.internal_class, request.cmd) {
             method
         } else if ((request.cmd == crate::rmapi::gpu::CMD_BUS_INFO
-            || request.cmd == crate::rmapi::gpu::CMD_BIOS_INFO)
+            || request.cmd == crate::rmapi::gpu::CMD_BIOS_INFO
+            || request.cmd == crate::rmapi::gpu::CMD_FB_INFO)
             && object.class == crate::rmapi::gpu::CLASS_SUBDEVICE
             && request.params_size == 16)
             || (request.cmd == 0x80_1b01
@@ -1209,7 +1210,8 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
                 && request.params_size == 16)
         {
             // Deprecated v1 converter commands (not in NVOC_EXPORTED_METHOD_DEF):
-            // 0x20801802 BUS_GET_INFO, 0x20800802 BIOS_GET_INFO, 0x00801b01 MSENC_GET_CAPS.
+            // 0x20801802 BUS_GET_INFO, 0x20800802 BIOS_GET_INFO, 0x20801301 FB_GET_INFO
+            // (`_nv012981rm`), 0x00801b01 MSENC_GET_CAPS.
             synth = ControlMethod {
                 class: object.internal_class,
                 id: request.cmd,

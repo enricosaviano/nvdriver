@@ -248,6 +248,8 @@ pub const CMD_MC_SET_POWERGATING_PARAMETER: u32 = 0x2080_1707;
 pub const CMD_MC_SET_GMMU_200: u32 = 0x2080_170c;
 pub const CMD_PCI_BAR_INFO: u32 = 0x2080_1803;
 pub const CMD_BUS_INFO: u32 = 0x2080_1802;
+/// 0x20801301 `NV2080_CTRL_CMD_FB_GET_INFO` (deprecated v1, converter `_nv012981rm`).
+pub const CMD_FB_INFO: u32 = 0x2080_1301;
 pub const CMD_BUS_INFO_V2: u32 = 0x2080_1823;
 pub const CMD_BIOS_INFO: u32 = 0x2080_0802;
 pub const CMD_GPU_QUERY_ECC_CONFIGURATION: u32 = 0x2080_0133;
@@ -2398,6 +2400,40 @@ pub const BYTE_TABLE_ENTRIES: usize = 0x29;
 pub const MAX_SUBDEVICES: u32 = 8;
 pub const MAX_DEVICE_INSTANCE: u32 = 0x1f;
 
+/// NV0080 `*_GET_CAPS` table sizes the handlers require: FB (`_nv022177rm`: 3), GR
+/// (`_nv022237rm`: 0x17, null table 0x1f), FIFO (`_nv022182rm`: 2).
+pub const FB_CAPS_BYTES: usize = 3;
+pub const GR_CAPS_BYTES: usize = 0x17;
+pub const FIFO_CAPS_BYTES: usize = 2;
+
+/// GP104 caps tables as the original fills them `[O]` (P104-100, EGL in the VFIO VM,
+/// `egl-io-stock5.txt`). FB `0b 01 12` is `memmgrGetFbCaps` (`_nv043913rm`): byte 0 = 3
+/// | 8 (+0x279), byte 1 = 1, byte 2 = 0x02 (+0x470) | 0x10 (no global VA space).
+const GP104_FB_CAPS: [u8; FB_CAPS_BYTES] = [0x0b, 0x01, 0x12];
+const GP104_GR_CAPS: [u8; GR_CAPS_BYTES] = [
+    0xb0, 0x62, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x10, 0x01, 0x08, 0x00, 0x10,
+    0x10, 0x00, 0x00, 0x00, 0x04, 0x83, 0x00,
+];
+const GP104_FIFO_CAPS: [u8; FIFO_CAPS_BYTES] = [0x06, 0x00];
+
+/// 0x801301 / 0x801102 / 0x801701 on a GP104: `{capsTblSize, pad, capsTbl}`; the table is
+/// the nested buffer the adapter copied for a pointer of the right size (`Node::nested_plan`),
+/// any other size is INVALID_ARGUMENT as in the original.
+fn gp104_device_caps(cmd: u32, params: &[u8], nested: &mut [u8]) -> NvStatus {
+    let table: &[u8] = match cmd {
+        ctrl_ext3::CMD_DEV_FB_1301 => &GP104_FB_CAPS,
+        ctrl_ext3::CMD_DEV_GR_1102 => &GP104_GR_CAPS,
+        _ => &GP104_FIFO_CAPS,
+    };
+    if params.len() < 16 || get(params, 0) as usize != table.len() || nested.len() != table.len() {
+        return status::INVALID_ARGUMENT;
+    }
+    copy_block(nested, table);
+    status::OK
+}
+
+/// `NV_DEVICE_ALLOCATION_FLAGS_RETRY_PTE_ALLOC_IN_SYS`.
+const DEVICE_FLAG_RETRY_PTE_ALLOC_IN_SYS: u32 = 0x4;
 const DEVICE_FLAG_VASPACE_SIZE: u32 = 0x8;
 const DEVICE_FLAG_RESTRICT_RANGE: u32 = 0x800;
 const DEVICE_FLAG_2000: u32 = 0x2000;
@@ -3047,6 +3083,9 @@ pub fn gpu_info_v2_chip(gp104: bool, pdi: u64, params: &mut [u8]) -> NvStatus {
         let val = match idx {
             0x11 if gp104 => 0,
             0x3c if gp104 => 1,
+            // 0x45 (`_nv029324rm`): 1 with GPU+0xe00 or memsys+0xd04 set; neither on the
+            // P104 ([O] 0, `egl-io-stock7.txt`; FB caps byte 2 bit 4 agrees).
+            0x45 if gp104 => 0,
             0x11 | 0x31 | 0x37 => 1,
             0x23 => pdi as u32,
             0x24 => (pdi >> 32) as u32,
@@ -3065,6 +3104,10 @@ fn bus_info_lookup(gpu_id: u32, idx: u32, gp104: bool) -> Option<u32> {
     Some(match idx {
         // [O] stock 580.178.04 on the P104-100 (PCIe Gen1 x4 link capability).
         0x3 if gp104 => 0x0045_3c41,
+        // [O] P104-100, asked by EGL (`egl-io-stock5.txt`).
+        0xc if gp104 => 5,
+        0xd if gp104 => 0x2000_0000,
+        0x32 if gp104 => 0,
         0x6 if gp104 => 0x0030_0604,
         0x2d if gp104 => 0,
         0x0 => 3,            // PCIe
@@ -3154,6 +3197,57 @@ pub fn fb_info_v2_chip(
     if count == 0 || count > 128 {
         return status::INVALID_ARGUMENT;
     }
+    fb_info_list(
+        gp104,
+        bars,
+        usable_vram_bytes,
+        allocated_vram_bytes,
+        count,
+        &mut params[4..],
+    )
+}
+
+/// 0x20801301 `NV2080_CTRL_CMD_FB_GET_INFO`, the deprecated v1 command: its converter
+/// (`_nv012981rm`) copies the `count * 8`-byte list into a 0x404-byte V2 block (more than
+/// 0x400 bytes is INSUFFICIENT_RESOURCES), runs 0x20801303 and copies the list back.
+/// `nested` is the list the adapter copied (`Node::nested_plan`).
+pub fn fb_info_v1_chip(
+    gp104: bool,
+    bars: &PciBars,
+    usable_vram_bytes: u64,
+    allocated_vram_bytes: u64,
+    params: &[u8],
+    nested: &mut [u8],
+) -> NvStatus {
+    if params.len() < 16 {
+        return status::INVALID_PARAM_STRUCT;
+    }
+    let count = get(params, 0) as usize;
+    if count * 8 > 0x400 {
+        return status::INSUFFICIENT_RESOURCES;
+    }
+    if count == 0 || nested.len() < 8 * count {
+        return status::INVALID_ARGUMENT;
+    }
+    fb_info_list(
+        gp104,
+        bars,
+        usable_vram_bytes,
+        allocated_vram_bytes,
+        count,
+        nested,
+    )
+}
+
+/// The FB info body over `count` `(index, data)` pairs at the start of `list`.
+fn fb_info_list(
+    gp104: bool,
+    bars: &PciBars,
+    usable_vram_bytes: u64,
+    allocated_vram_bytes: u64,
+    count: usize,
+    list: &mut [u8],
+) -> NvStatus {
     let ram_kib = if usable_vram_bytes >= (1u64 << 30) {
         (usable_vram_bytes >> 10) as u32
     } else if bars.bar1_size >= (1u64 << 30) {
@@ -3170,8 +3264,13 @@ pub fn fb_info_v2_chip(
     };
     let bar1_avail_kib = bar1_kib.saturating_sub(2048);
     for i in 0..count {
-        let idx = get(params, 4 + 8 * i);
+        let idx = get(list, 8 * i);
         let val = match idx {
+            // [O] P104-100, asked by EGL through the v1 command (`egl-io-stock7.txt`).
+            0x4 if gp104 => 4,
+            0x7 if gp104 => 0x80_0000,
+            0x20 if gp104 => 0x7f_ff80,
+            0x24 if gp104 => 0,
             0x5 => bar1_kib,
             0x6 | 0x1d => bar1_avail_kib,
             0x7 => 0,
@@ -3196,7 +3295,7 @@ pub fn fb_info_v2_chip(
             0x3b => 0xffff_ffff,
             _ => return status::INVALID_ARGUMENT,
         };
-        put(params, 8 + 8 * i, val);
+        put(list, 8 * i + 4, val);
     }
     status::OK
 }
@@ -3376,6 +3475,8 @@ pub fn gr_info_for_arch(
             return status::INVALID_ARGUMENT;
         }
         let val: u32 = match idx {
+            // MAXCLIPS: 1 on GP10x ([O] P104-100, 0x801104 from EGL), 8 on GV100
+            0x00 if arch[0] == 0x130 && arch[1] != 0 => 0x1,
             0x00 => 0x8,
             0x03 => 0x200,
             0x05 => 0x10,
@@ -4082,7 +4183,13 @@ impl<const N: usize, A: RmAlloc> Bound<'_, N, A> {
             cache_instance: self.gpus.instance_of(gpu_id).map(|instance| instance as u8),
             watchdog: Requests::default(),
             va_mode: get(params, 48),
-            va_plain: flags == 0 && va_size == 0 && va_start == 0 && va_limit == 0,
+            // `_nv022268rm` builds the default space lazily from these flags; RETRY_PTE_ALLOC_IN_SYS
+            // (0x4 -> space flag 0x20) only says where a failed page-table allocation retries, so
+            // the space keeps the plain shape (`[O]` EGL's device, flags 4, answers 0x801806).
+            va_plain: flags & !DEVICE_FLAG_RETRY_PTE_ALLOC_IN_SYS == 0
+                && va_size == 0
+                && va_start == 0
+                && va_limit == 0,
         })
     }
 
@@ -5779,6 +5886,25 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
                 &gpu.live_ecc_per_fbpa_dbe,
                 params,
             ),
+            CMD_FB_INFO => match &gpu.bars {
+                Some(bars) => {
+                    let usable_vram = gpu
+                        .video
+                        .map_or(0, |v| v.last.saturating_add(1).saturating_add(0x2000_0000));
+                    match self.classes.memory.video_allocated_bytes(entry.gpu_id) {
+                        Ok(used) => fb_info_v1_chip(
+                            gpu.is_gp104(),
+                            bars,
+                            usable_vram,
+                            used,
+                            params,
+                            self.nested,
+                        ),
+                        Err(st) => st,
+                    }
+                }
+                None => status::NOT_SUPPORTED,
+            },
             CMD_FB_INFO_V2 => match &gpu.bars {
                 Some(bars) => {
                     let usable_vram = gpu
@@ -6495,6 +6621,33 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
                 }
             }
             vaspace::CMD_VA_CAPS => self.va_caps(&entry, params),
+            // 0x801104 NV0080_CTRL_CMD_GR_GET_INFO (`_nv022239rm`): a null list is 0x1f, the
+            // count is clamped to 0x3a, then the subdevice GR info body (`_nv013957rm`).
+            crate::rmapi::ctrl_ext7::CMD_DEV_1104 => {
+                let count = (get(params, 0) as usize).min(0x3a);
+                if params.len() < 16 || quad(params, 8) == 0 {
+                    return status::INVALID_ARGUMENT;
+                }
+                if count == 0 {
+                    return status::OK;
+                }
+                match &gpu.gr_fs {
+                    Some(fs) => {
+                        let mut clamped = [0u8; 16];
+                        copy_block(&mut clamped, &params[..16]);
+                        put(&mut clamped, 0, count as u32);
+                        gr_info_for_arch(gpu.arch(), fs, &clamped, self.nested)
+                    }
+                    None => status::NOT_SUPPORTED,
+                }
+            }
+            ctrl_ext3::CMD_DEV_FB_1301
+            | ctrl_ext3::CMD_DEV_GR_1102
+            | ctrl_ext3::CMD_DEV_FIFO_1701
+                if gpu.is_gp104() =>
+            {
+                gp104_device_caps(method.id, params, self.nested)
+            }
             vaspace::CMD_P2P_REGISTER_VA_SPACE | vaspace::CMD_P2P_UNREGISTER_VA_SPACE => {
                 let exists = self.classes.find(object.client, get(params, 0)).is_some();
                 let Some(p2p) = self.classes.p2p_mut(object.client, object.handle) else {

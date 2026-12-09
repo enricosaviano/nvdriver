@@ -510,6 +510,40 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
                 len: 8 * count as usize,
             });
         }
+        if cmd == crate::rmapi::ctrl_ext7::CMD_DEV_1104 && params.len() == 16 {
+            let count = (word(params, 0) as usize).min(0x3a);
+            let list_ptr = quad(params, 8);
+            return (count != 0 && list_ptr != 0).then_some(Nested {
+                input: list_ptr,
+                output: list_ptr,
+                len: 8 * count,
+            });
+        }
+        // NV0080 FB / GR / FIFO GET_CAPS: the caps table, when its size is the one the
+        // handler accepts.
+        let caps_bytes = match cmd {
+            crate::rmapi::ctrl_ext3::CMD_DEV_FB_1301 => crate::rmapi::gpu::FB_CAPS_BYTES,
+            crate::rmapi::ctrl_ext3::CMD_DEV_GR_1102 => crate::rmapi::gpu::GR_CAPS_BYTES,
+            crate::rmapi::ctrl_ext3::CMD_DEV_FIFO_1701 => crate::rmapi::gpu::FIFO_CAPS_BYTES,
+            _ => 0,
+        };
+        if caps_bytes != 0 && params.len() == 16 {
+            let table = quad(params, 8);
+            return (word(params, 0) as usize == caps_bytes && table != 0).then_some(Nested {
+                input: table,
+                output: table,
+                len: caps_bytes,
+            });
+        }
+        if cmd == crate::rmapi::gpu::CMD_FB_INFO && params.len() == 16 {
+            let count = word(params, 0) as usize;
+            let list_ptr = quad(params, 8);
+            return (count != 0 && count * 8 <= 0x400 && list_ptr != 0).then_some(Nested {
+                input: list_ptr,
+                output: list_ptr,
+                len: 8 * count,
+            });
+        }
         if cmd == crate::rmapi::gpu::CMD_BIOS_INFO && params.len() == 16 {
             let count = word(params, 0);
             let list_ptr = quad(params, 8);

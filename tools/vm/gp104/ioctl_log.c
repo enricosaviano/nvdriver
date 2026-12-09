@@ -63,17 +63,35 @@ int ioctl(int fd, unsigned long req, ...) {
     unsigned nr = _IOC_NR(req);
     if (nr == 0x2a && arg) {
         nv_rm_control_t *c = arg;
-        fprintf(out, "CTRL 0x%08x sz 0x%x rc %d st 0x%x :", c->cmd, c->paramsSize, rc, c->status);
+        fprintf(out, "CTRL 0x%08x sz 0x%x rc %d st 0x%x h %08x/%08x :", c->cmd, c->paramsSize, rc,
+                c->status, c->hClient, c->hObject);
         dump((const uint8_t *)(uintptr_t)c->params, c->paramsSize);
+        // NV0080 *_GET_CAPS: {capsTblSize, pad, capsTbl}: the caps bytes after the call
+        if ((c->cmd == 0x801301 || c->cmd == 0x801102 || c->cmd == 0x801401 || c->cmd == 0x801104 || c->cmd == 0x20801301 ||
+             c->cmd == 0x801701 || c->cmd == 0x801801) && c->paramsSize == 0x10 && c->params) {
+            const uint32_t *p = (const uint32_t *)(uintptr_t)c->params;
+            const uint8_t *tbl = (const uint8_t *)(uintptr_t)(*(const uint64_t *)(p + 2));
+            if ((c->cmd == 0x801104 || c->cmd == 0x20801301) && tbl && p[0] <= 0x80) {
+                fprintf(out, " LIST");
+                for (uint32_t i = 0; i < p[0]; i++)
+                    fprintf(out, " %x=%x", ((const uint32_t *)tbl)[2 * i], ((const uint32_t *)tbl)[2 * i + 1]);
+            } else if (tbl && p[0] <= 0x100) {
+                fprintf(out, " CAPS");
+                for (uint32_t i = 0; i < p[0]; i++) fprintf(out, " %02x", tbl[i]);
+            }
+        }
     } else if (nr == 0x2b && arg && _IOC_SIZE(req) == 0x30) {
         // NVOS64_PARAMETERS: pRightsRequested at +0x18, paramsSize +0x20, flags +0x24, status +0x28.
         uint32_t *w = arg;
         uint64_t parms = *(uint64_t *)(w + 4);
-        fprintf(out, "ALLOC 0x%x sz 0x%x rc %d st 0x%x :", w[3], w[8], rc, w[10]);
+        fprintf(out, "ALLOC 0x%x sz 0x%x rc %d st 0x%x h %08x/%08x/%08x :", w[3], w[8], rc, w[10],
+                w[0], w[1], w[2]);
         // memory classes are passed with paramsSize 0: NV_MEMORY_ALLOCATION_PARAMS (attr +0x18,
         // attr2 +0x1c, size +0x38, offset +0x48)
         uint32_t n = w[8];
         if (!n && (w[3] == 0x40 || w[3] == 0x3e || w[3] == 0x41)) n = 0x80;
+        if (!n && w[3] == 0x80) n = 0x38; // NV0080_ALLOC_PARAMETERS
+        if (!n && w[3] == 0x70) n = 0x38; // NV_MEMORY_VIRTUAL_ALLOCATION_PARAMS
         dump((const uint8_t *)(uintptr_t)parms, n);
     } else if (nr == 0x2b && arg) {
         nv_rm_alloc_t *a = arg;
