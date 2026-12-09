@@ -1241,6 +1241,24 @@ impl<const C: usize, const R: usize, A: RmAlloc> Server<C, R, A> {
             client::CMD_ACTIVE_DEVICE_IDS => client::active_device_ids(system, params),
             client::CMD_DEVICE_IDS => client::device_ids(system, params),
             client::CMD_GSYNC_ATTACHED_IDS => client::gsync_attached_ids(params),
+            // 0xd02 NV0000_CTRL_CMD_CLIENT_GET_HANDLE_INFO (`_nv019595rm`, 16 bytes):
+            // { hObject, index, data u64 }; index 1 the parent handle, 2 the class.
+            client::CMD_HANDLE_INFO if params.len() >= 16 => {
+                let handle = u32::from_le_bytes([params[0], params[1], params[2], params[3]]);
+                let index = u32::from_le_bytes([params[4], params[5], params[6], params[7]]);
+                match self.object(object.client, handle) {
+                    None => status::OBJECT_NOT_FOUND,
+                    Some(found) => {
+                        let data = match index {
+                            1 => u64::from(found.parent),
+                            2 => u64::from(found.class),
+                            _ => return status::INVALID_ARGUMENT,
+                        };
+                        params[8..16].copy_from_slice(&data.to_le_bytes());
+                        status::OK
+                    }
+                }
+            }
             client::CMD_BOOST_GROUP_INFO => client::boost_group_info(params),
             client::CMD_GET_ACCOUNTING_STATE => client::get_accounting_state(system, params),
             client::CMD_MEMOP_ENABLE => client::memop_enable(system, params),

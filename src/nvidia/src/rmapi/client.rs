@@ -53,6 +53,7 @@ pub const CMD_MEMOP_ENABLE: u32 = 0x27b;
 pub const CMD_ACTIVE_DEVICE_IDS: u32 = 0x288;
 pub const CMD_DEVICE_IDS: u32 = 0x204;
 pub const CMD_GSYNC_ATTACHED_IDS: u32 = 0x301;
+pub const CMD_HANDLE_INFO: u32 = 0xd02;
 pub const CMD_WAIT_ATTACH_NODES: u32 = 0x289;
 pub const CMD_BOOST_GROUP_INFO: u32 = 0xa04;
 pub const CMD_GET_ACCOUNTING_STATE: u32 = 0xb02;

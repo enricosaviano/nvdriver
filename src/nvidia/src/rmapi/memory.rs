@@ -1379,6 +1379,9 @@ pub enum Backing {
         page: u64,
         pte_kind: u8,
     },
+    /// 0xc2 NV01_MEMORY_LOCAL_PHYSICAL: a descriptor over the whole framebuffer from
+    /// offset 0. It takes no frames from the allocator (`_nv051383rm`).
+    Physical { bytes: u64, page: u64, pte_kind: u8 },
     /// A BAR0 register window (`0xc361` VOLTA_USERMODE_A or `0x90e6` GF100_SUBDEVICE_MASTER).
     Register {
         offset: u64,
@@ -1531,10 +1534,11 @@ impl<A: RmAlloc> Table<A> {
         video_sorted(block, region, self.scratch.as_slice())
     }
     /// Allocates a virtual-memory extent in O(N log N) using `self.scratch`.
+    /// `spaces` lists every `(client, handle)` naming the address space (a space and the
+    /// duplicates of its handle share one heap).
     pub fn virtual_alloc(
         &mut self,
-        client: u32,
-        space: u32,
+        spaces: &[(u32, u32)],
         block: &mut [u8],
         heap: &Heap,
     ) -> Result<Option<Extent>, NvStatus> {
@@ -1545,7 +1549,7 @@ impl<A: RmAlloc> Table<A> {
                 range: Some(ext),
             } = object.backing
             {
-                if object.client == client && owner == space && !self.scratch.try_push(ext) {
+                if spaces.contains(&(object.client, owner)) && !self.scratch.try_push(ext) {
                     return Err(status::INSUFFICIENT_RESOURCES);
                 }
             }
@@ -1806,7 +1810,10 @@ impl<A: RmAlloc> Table<A> {
 /// Releases what an object holds, in the order the original calls the operating system.
 pub fn release(object: &Object, os: &mut dyn OsMemory) {
     match object.backing {
-        Backing::Video { .. } | Backing::Virtual { .. } | Backing::Register { .. } => {}
+        Backing::Video { .. }
+        | Backing::Physical { .. }
+        | Backing::Virtual { .. }
+        | Backing::Register { .. } => {}
         Backing::System {
             pages,
             contiguous,

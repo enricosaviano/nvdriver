@@ -3079,14 +3079,15 @@ fn wave7_all_remaining_rm_escapes_and_unknown_alloc_memory_class() {
     let (rc, top) = escape_call(&mut node, &diag_admin, &diag, &mut Vec::new());
     assert_eq!((rc, word(&top, 4)), (0, status::NOT_SUPPORTED.0));
 
-    // 6. Legacy escapes 0x32, 0x33, 0x37, 0x38, 0x39, 0x54, 0x59 return NOT_SUPPORTED at exact status_offset.
+    // 6. Legacy escapes 0x32, 0x33, 0x37, 0x38, 0x39, 0x59 return NOT_SUPPORTED at exact
+    // status_offset; 0x54 converts to an allocation under the parent of hMemory, which
+    // does not exist here.
     for &(esc, sz, ctl_node, st_off) in &[
         (escape::RM_CONFIG_GET, 0x14usize, false, 0x10usize),
         (escape::RM_CONFIG_SET, 0x18, false, 0x14),
         (escape::RM_CONFIG_GET_EX, 0x20, false, 0x18),
         (escape::RM_CONFIG_SET_EX, 0x20, false, 0x18),
         (escape::RM_I2C_ACCESS, 0x20, false, 0x18),
-        (escape::RM_ALLOC_CONTEXT_DMA2, 0x38, true, 0x30),
         (escape::RM_BIND_CONTEXT_DMA, 0x10, true, 0x0c),
     ] {
         let mut req = std::vec![0u8; sz];
@@ -3102,6 +3103,15 @@ fn wave7_all_remaining_rm_escapes_and_unknown_alloc_memory_class() {
             (esc, 0, status::NOT_SUPPORTED.0)
         );
     }
+    let mut req = std::vec![0u8; 0x38];
+    req[0..4].copy_from_slice(&client.to_le_bytes());
+    let c = Call {
+        caller: caller(0x7001, false, 1),
+        escape: escape::RM_ALLOC_CONTEXT_DMA2,
+        control_node: true,
+    };
+    let (rc, top) = escape_call(&mut node, &c, &req, &mut Vec::new());
+    assert_eq!((rc, word(&top, 0x30)), (0, status::OBJECT_NOT_FOUND.0));
 }
 
 #[test]
@@ -3424,4 +3434,154 @@ fn vid_heap_alloc_size_runs_a_nested_video_alloc() {
     let (rc, top) = escape_call(&mut node, &call, &free, &mut Vec::new());
     assert_eq!((rc, word(&top, 0x14)), (0, status::OK.0));
     assert!(node.classes.memory.find(client, h_memory).is_none());
+}
+
+fn alloc_in(
+    node: &mut Node,
+    who: &Caller,
+    client: u32,
+    parent: u32,
+    new: u32,
+    class: u32,
+    params: &[u8],
+) -> u32 {
+    let mut request = [0u8; 0x30];
+    request[0..4].copy_from_slice(&client.to_le_bytes());
+    request[4..8].copy_from_slice(&parent.to_le_bytes());
+    request[8..12].copy_from_slice(&new.to_le_bytes());
+    request[12..16].copy_from_slice(&class.to_le_bytes());
+    request[16..24].copy_from_slice(&0x1000u64.to_le_bytes());
+    let call = Call {
+        caller: *who,
+        escape: escape::RM_ALLOC,
+        control_node: true,
+    };
+    let (result, top) = escape_call(node, &call, &request, &mut params.to_vec());
+    assert_eq!(result, 0);
+    word(&top, 40)
+}
+
+#[test]
+fn a_duplicated_address_space_shares_its_virtual_heap() {
+    // `[O]` EGL: NV_ESC_RM_DUP_OBJECT of another client's 0x90f1, then NVOS32 ALLOC_SIZE
+    // with NVOS32_ALLOC_FLAGS_VIRTUAL in the duplicate. One OBJVASPACE behind both handles.
+    let mut node = Box::new(Node::new());
+    node.gpus.add(v100(0)).unwrap();
+    node.gpu_open(0).unwrap();
+    let who = caller(0, false, 1);
+    let a = root(&mut node, &who);
+    let b = root(&mut node, &who);
+    assert_ne!(a, b);
+    for client in [a, b] {
+        assert_eq!(
+            alloc_in(
+                &mut node,
+                &who,
+                client,
+                client,
+                0xd00,
+                CLASS_DEVICE,
+                &device_block(client)
+            ),
+            0
+        );
+    }
+    assert_eq!(
+        alloc_in(
+            &mut node,
+            &who,
+            a,
+            0xd00,
+            0x5a00,
+            crate::rmapi::vaspace::CLASS_VASPACE,
+            &[0u8; 56]
+        ),
+        0
+    );
+    let mut dup = [0u8; 0x1c];
+    dup[0..4].copy_from_slice(&b.to_le_bytes());
+    dup[4..8].copy_from_slice(&0xd00u32.to_le_bytes());
+    dup[8..12].copy_from_slice(&0x5b00u32.to_le_bytes());
+    dup[12..16].copy_from_slice(&a.to_le_bytes());
+    dup[16..20].copy_from_slice(&0x5a00u32.to_le_bytes());
+    let call = Call {
+        caller: who,
+        escape: escape::RM_DUP_OBJECT,
+        control_node: true,
+    };
+    let (rc, _) = escape_call(&mut node, &call, &dup, &mut Vec::new());
+    assert_eq!(rc, 0);
+    assert_eq!(node.classes.space(b, 0x5b00), node.classes.space(a, 0x5a00));
+
+    let heap_call = Call {
+        caller: who,
+        escape: escape::RM_VID_HEAP_CONTROL,
+        control_node: true,
+    };
+    // EGL's request: 64 KiB at the fixed address 0xff_ffff_0000, alignment 64 KiB
+    // (flags VIRTUAL | ALIGNMENT_FORCE | FIXED; LAZY because the fixture has no page-table
+    // pools).
+    let mut ask = |client: u32, space: u32, at: u64| {
+        let mut heap = [0u8; 0xb8];
+        heap[0..4].copy_from_slice(&client.to_le_bytes());
+        heap[4..8].copy_from_slice(&0xd00u32.to_le_bytes());
+        heap[8..12].copy_from_slice(&2u32.to_le_bytes());
+        heap[0x0c..0x10].copy_from_slice(&space.to_le_bytes());
+        heap[0x28..0x2c].copy_from_slice(&client.to_le_bytes());
+        heap[0x34..0x38].copy_from_slice(&0x8_0510u32.to_le_bytes());
+        heap[0x58..0x60].copy_from_slice(&0x1_0000u64.to_le_bytes());
+        heap[0x60..0x68].copy_from_slice(&0x1_0000u64.to_le_bytes());
+        heap[0x68..0x70].copy_from_slice(&at.to_le_bytes());
+        let (rc, top) = escape_call(&mut node, &heap_call, &heap, &mut Vec::new());
+        assert_eq!(rc, 0);
+        word(&top, 0x14)
+    };
+    let x = 0xff_ffff_0000u64;
+    assert_eq!(ask(a, 0x5a00, x), status::OK.0);
+    assert_ne!(
+        ask(b, 0x5b00, x),
+        status::OK.0,
+        "the duplicate shares the heap"
+    );
+    assert_eq!(ask(b, 0x5b00, x - 0x1_0000), status::OK.0);
+}
+
+#[test]
+fn a_physical_descriptor_takes_no_frames_from_the_allocator() {
+    // `[O]` EGL allocates 0xc2 (through ALLOC_MEMORY 0x40), then a 16 MiB compressed
+    // surface with NVOS32 ALLOC_SIZE; stock grants it. The 0xc2 descriptor covers the
+    // framebuffer without allocating it (`_nv051383rm`).
+    let mut node = Box::new(Node::new());
+    node.gpus.add(v100(0)).unwrap();
+    node.gpu_open(0).unwrap();
+    node.gpus.facts_mut(0xb300).unwrap().video = Some(crate::rmapi::memory::VideoRegion {
+        base: 0x10_0000,
+        last: 0x1_dfff_ffff,
+    });
+    let who = caller(0, true, 1);
+    let client = root(&mut node, &who);
+    let (res, device) = alloc(&mut node, &who, client, CLASS_DEVICE, &device_block(client));
+    assert_eq!(res, 0);
+    let (res, _) = alloc(&mut node, &who, device, 0xc2, &[0u8; 0x18]);
+    assert_eq!(res, 0);
+    let mut heap = [0u8; 0xb8];
+    heap[0..4].copy_from_slice(&client.to_le_bytes());
+    heap[4..8].copy_from_slice(&device.to_le_bytes());
+    heap[8..12].copy_from_slice(&2u32.to_le_bytes());
+    heap[0x28..0x2c].copy_from_slice(&0x474c_0463u32.to_le_bytes());
+    heap[0x2c..0x30].copy_from_slice(&0xbfef_1000u32.to_le_bytes());
+    heap[0x34..0x38].copy_from_slice(&0xc000u32.to_le_bytes());
+    heap[0x38..0x3c].copy_from_slice(&0x0002_2004u32.to_le_bytes());
+    heap[0x48..0x4c].copy_from_slice(&0x100u32.to_le_bytes());
+    heap[0x4c..0x50].copy_from_slice(&0x800u32.to_le_bytes());
+    heap[0x50..0x54].copy_from_slice(&0x800u32.to_le_bytes());
+    heap[0x58..0x60].copy_from_slice(&0x100_0000u64.to_le_bytes());
+    heap[0x90] = 4;
+    let call = Call {
+        caller: who,
+        escape: escape::RM_VID_HEAP_CONTROL,
+        control_node: true,
+    };
+    let (rc, top) = escape_call(&mut node, &call, &heap, &mut Vec::new());
+    assert_eq!((rc, word(&top, 0x14)), (0, status::OK.0));
 }

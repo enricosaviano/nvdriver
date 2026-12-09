@@ -638,7 +638,67 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
         if self.classes.insert_entry(dup_entry).is_err() {
             return status::INSUFFICIENT_RESOURCES;
         }
+        if src_entry.kind == Kind::VaSpace {
+            // Both handles refer to the one OBJVASPACE (`[O]` EGL dups another client's
+            // 0x90f1 and allocates virtual memory in it).
+            return self
+                .classes
+                .dup_space((src_client, src_handle), (obj.client, obj.handle));
+        }
         status::OK
+    }
+
+    /// `NV_ESC_RM_ALLOC_CONTEXT_DMA2` (`_nv000644rm` -> `_nv000735rm`, NVOS39_PARAMETERS,
+    /// 56 bytes, status at +0x30). The object goes under the parent of `hMemory` (+0x18),
+    /// asked with NV0000 0xd02 (`_nv000746rm`). When `hMemory` is NV01_MEMORY_VIRTUAL
+    /// (0x70, `_nv000744rm`) RM allocates another 0x70 over `{offset, limit, 0}`; otherwise
+    /// `hClass` with NV_CONTEXT_DMA_ALLOCATION_PARAMS `{hSubDevice, flags, hMemory, offset,
+    /// limit}`.
+    fn alloc_context_dma2(
+        &mut self,
+        caller: &Caller,
+        os: &mut dyn OsMemory,
+        engine: &mut dyn Engine,
+        top: &mut [u8],
+    ) -> NvStatus {
+        let client = word(top, 0);
+        let h_memory = word(top, 0x18);
+        let Some(memory) = self.server.object(client, h_memory) else {
+            return status::OBJECT_NOT_FOUND;
+        };
+        let (offset, limit) = (quad(top, 0x20), quad(top, 0x28));
+        let mut block = [0u8; 0x20];
+        let (class, len) = if memory.class == 0x70 {
+            block[0..8].copy_from_slice(&offset.to_le_bytes());
+            block[8..16].copy_from_slice(&limit.to_le_bytes());
+            (0x70, 0x18)
+        } else {
+            set_word(&mut block, 0, word(top, 4));
+            set_word(&mut block, 4, word(top, 0x10));
+            set_word(&mut block, 8, h_memory);
+            block[0x10..0x18].copy_from_slice(&offset.to_le_bytes());
+            block[0x18..0x20].copy_from_slice(&limit.to_le_bytes());
+            (word(top, 0x0c), 0x20)
+        };
+        let mut req = Alloc {
+            root: client,
+            parent: memory.parent,
+            new: word(top, 8),
+            class,
+            flags: 0,
+        };
+        let mut bound = Bound {
+            classes: &mut self.classes,
+            gpus: &mut self.gpus,
+            os,
+            engine,
+            nested: &mut [],
+        };
+        let rc = self
+            .server
+            .alloc(caller, &mut req, true, &mut block[..len], &mut bound);
+        set_word(top, 8, req.new);
+        rc
     }
 
     /// `NV_ESC_RM_SHARE` (`_nv000663rm`, NVOS57_PARAMETERS): records/validates share policy.
@@ -1456,6 +1516,7 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
                 }
             }
             escape::RM_DUP_OBJECT => self.dup_object(caller, top),
+            escape::RM_ALLOC_CONTEXT_DMA2 => self.alloc_context_dma2(caller, os, engine, top),
             escape::RM_SHARE => self.share_object(caller, top),
             escape::RM_MAP_MEMORY => self.map_memory(os, caller, top),
             escape::RM_UNMAP_MEMORY => self.unmap_memory(os, caller, top),
@@ -1640,7 +1701,6 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
             | escape::RM_CONFIG_GET_EX
             | escape::RM_CONFIG_SET_EX
             | escape::RM_I2C_ACCESS
-            | escape::RM_ALLOC_CONTEXT_DMA2
             | escape::RM_BIND_CONTEXT_DMA => {
                 let h_client = word(top, 0);
                 if self.server.client_owner(h_client) != Some(caller.owner) {

@@ -66,6 +66,22 @@ pub const fn is_compute_class(class: u32) -> bool {
     )
 }
 
+/// The 2D, inline-to-memory and 3D classes of the graphics engine (`kgrobjConstruct`, the
+/// same object path as the compute classes): FERMI_TWOD_A, KEPLER_INLINE_TO_MEMORY_B and
+/// MAXWELL_A/B, PASCAL_A/B, VOLTA_A. `[O]` EGL on the P104 allocates 0x902d, 0xa140 and
+/// 0xc197 in its channel.
+pub const fn is_graphics_class(class: u32) -> bool {
+    matches!(
+        class,
+        0x902d | 0xa140 | 0xb097 | 0xb197 | 0xc097 | 0xc197 | 0xc397
+    )
+}
+
+/// An object of the graphics engine: compute or graphics class.
+pub const fn is_gr_class(class: u32) -> bool {
+    is_compute_class(class) || is_graphics_class(class)
+}
+
 #[inline]
 pub const fn is_copy_class(class: u32) -> bool {
     matches!(
@@ -1971,7 +1987,7 @@ impl<A: RmAlloc> Table<A> {
             // Without full parameters the class is looked up by its id alone
             // (gpuGetClassByClassId), which selects CE0.
             c if is_copy_class(c) => (ENGDESC_COPY, ENGINE_COPY0),
-            c if is_compute_class(c) => (ENGDESC_GR0, ENGINE_GR0),
+            c if is_gr_class(c) => (ENGDESC_GR0, ENGINE_GR0),
             CLASS_NVDEC => {
                 let instance = if request.params.len() >= 12 {
                     word(request.params, 8)
@@ -2018,13 +2034,13 @@ impl<A: RmAlloc> Table<A> {
         if result != status::OK {
             return result;
         }
-        if is_compute_class(request.class) {
+        if is_gr_class(request.class) {
             let Some(group) = self.group(request.client, ch_group) else {
                 return status::INVALID_STATE;
             };
             let first_in_group = !self.objects.iter().flatten().any(|object| {
                 object.client == request.client
-                    && is_compute_class(object.class)
+                    && is_gr_class(object.class)
                     && self
                         .channels
                         .iter()
@@ -2085,7 +2101,7 @@ impl<A: RmAlloc> Table<A> {
         let Some(channel) = self.channel(client, object.channel) else {
             return;
         };
-        if !is_compute_class(object.class) {
+        if !is_gr_class(object.class) {
             // kcectxDestruct -> chandesIsolateOnDestruct.
             engine.channel_idle(channel.gpu, channel.id);
             return;
@@ -2095,7 +2111,7 @@ impl<A: RmAlloc> Table<A> {
         };
         let last = !self.objects.iter().flatten().any(|other| {
             other.client == client
-                && is_compute_class(other.class)
+                && is_gr_class(other.class)
                 && self
                     .channel(client, other.channel)
                     .is_some_and(|member| member.group == channel.group)

@@ -3908,6 +3908,9 @@ struct SpaceEntry {
     space: Constructed,
     /// The page directory the owner of an externally owned space registered.
     directory: Option<PageDir>,
+    /// For a handle made by `NV_ESC_RM_DUP_OBJECT`: the space it refers to. The original
+    /// shares one OBJVASPACE between the handles, so every lookup goes to the origin.
+    origin: Option<(u32, u32)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3997,12 +4000,74 @@ impl<const N: usize, A: RmAlloc> GpuClasses<N, A> {
     pub fn cache_instance(&self, client: u32, handle: u32) -> Option<u8> {
         self.find(client, handle)?.cache_instance
     }
-    /// The address space behind a 0x90f1 object.
-    pub fn space(&self, client: u32, handle: u32) -> Option<VaSpace> {
-        self.spaces
+    /// The record of a 0x90f1 handle, through a duplicate to the space it refers to.
+    fn space_entry(&self, client: u32, handle: u32) -> Option<&SpaceEntry> {
+        let find = |client: u32, handle: u32| {
+            self.spaces
+                .iter()
+                .flatten()
+                .find(|entry| entry.client == client && entry.handle == handle)
+        };
+        let entry = find(client, handle)?;
+        match entry.origin {
+            Some((client, handle)) => find(client, handle),
+            None => Some(entry),
+        }
+    }
+    /// `NV_ESC_RM_DUP_OBJECT` of a 0x90f1 object: `dst` names the same space as `src`.
+    pub fn dup_space(&mut self, src: (u32, u32), dst: (u32, u32)) -> NvStatus {
+        let Some(origin) = self
+            .spaces
+            .iter()
+            .flatten()
+            .find(|entry| (entry.client, entry.handle) == src)
+            .map(|entry| entry.origin.unwrap_or(src))
+        else {
+            return status::OK;
+        };
+        let Some(entry) = self.space_entry(origin.0, origin.1).copied() else {
+            return status::INVALID_STATE;
+        };
+        let Some(slot) = self.spaces.ensure_slot() else {
+            return status::INSUFFICIENT_RESOURCES;
+        };
+        *slot = Some(SpaceEntry {
+            client: dst.0,
+            handle: dst.1,
+            space: entry.space,
+            directory: None,
+            origin: Some(origin),
+        });
+        status::OK
+    }
+    /// The handles naming the same space as `(client, handle)`: the origin first, then
+    /// its duplicates (at most `M`).
+    pub fn space_aliases<const M: usize>(
+        &self,
+        client: u32,
+        handle: u32,
+    ) -> ([(u32, u32); M], usize) {
+        let mut out = [(client, handle); M];
+        let origin = self
+            .spaces
             .iter()
             .flatten()
             .find(|entry| entry.client == client && entry.handle == handle)
+            .and_then(|entry| entry.origin)
+            .unwrap_or((client, handle));
+        out[0] = origin;
+        let mut n = 1;
+        for entry in self.spaces.iter().flatten() {
+            if entry.origin == Some(origin) && n < M {
+                out[n] = (entry.client, entry.handle);
+                n += 1;
+            }
+        }
+        (out, n)
+    }
+    /// The address space behind a 0x90f1 object.
+    pub fn space(&self, client: u32, handle: u32) -> Option<VaSpace> {
+        self.space_entry(client, handle)
             .map(|entry| match entry.space {
                 Constructed::New(space) => space,
                 Constructed::DeviceDefault => VaSpace::DEVICE_DEFAULT,
@@ -4010,10 +4075,7 @@ impl<const N: usize, A: RmAlloc> GpuClasses<N, A> {
     }
     /// The page directory recorded for an address space (`None`: none, or no such space).
     pub fn page_directory(&self, client: u32, handle: u32) -> Option<PageDir> {
-        self.spaces
-            .iter()
-            .flatten()
-            .find(|entry| entry.client == client && entry.handle == handle)
+        self.space_entry(client, handle)
             .and_then(|entry| entry.directory)
     }
     /// Records (or with `None` forgets) the page directory of an externally owned
@@ -4127,12 +4189,17 @@ impl<A: RmAlloc> Resolver for View<'_, A> {
         if entry.kind != Kind::VaSpace {
             return Err(status::INVALID_OBJECT_HANDLE);
         }
-        let entry = self
-            .spaces
-            .iter()
-            .flatten()
-            .find(|entry| entry.client == client && entry.handle == handle)
-            .ok_or(status::INVALID_STATE)?;
+        let find = |client: u32, handle: u32| {
+            self.spaces
+                .iter()
+                .flatten()
+                .find(|entry| entry.client == client && entry.handle == handle)
+        };
+        let entry = find(client, handle).ok_or(status::INVALID_STATE)?;
+        let entry = match entry.origin {
+            Some((client, handle)) => find(client, handle).ok_or(status::INVALID_STATE)?,
+            None => entry,
+        };
         Ok(SpaceInfo {
             handle,
             space: match entry.space {
@@ -4319,6 +4386,7 @@ impl<const N: usize, A: RmAlloc> Bound<'_, N, A> {
             handle: object.handle,
             space,
             directory: None,
+            origin: None,
         });
         let result = self.child(object, Kind::VaSpace);
         if result != status::OK {
@@ -4581,7 +4649,7 @@ impl<const N: usize, A: RmAlloc> Bound<'_, N, A> {
     /// 0xc2 `NV01_MEMORY_LOCAL_PHYSICAL` (`_nv051383rm`, 24 bytes): a descriptor over the
     /// whole framebuffer, without an allocation. `memSize` (+0) is written with the RAM
     /// size; `format` (+8) is the PTE kind; `pageSize` (+0x10) selects 2 MiB / 512 MiB
-    /// pages. Nothing is taken from the allocator, so freeing it releases nothing.
+    /// pages. Nothing is taken from the allocator ([`Backing::Physical`]).
     fn physical_memory(&mut self, object: &ObjectRef, params: &mut [u8]) -> NvStatus {
         let Some(device) = self.device_above(object) else {
             return status::INVALID_OBJECT_PARENT;
@@ -4613,14 +4681,13 @@ impl<const N: usize, A: RmAlloc> Bound<'_, N, A> {
                 handle: object.handle,
                 gpu: device.gpu_id,
                 size: bytes,
-                backing: Backing::Video {
-                    offset: 0,
+                backing: Backing::Physical {
                     bytes,
                     page,
                     pte_kind,
                 },
                 p2p: 0,
-                duped: true,
+                duped: false,
             },
         );
         if rc == status::OK {
@@ -4713,7 +4780,7 @@ impl<const N: usize, A: RmAlloc> Bound<'_, N, A> {
             if device.va_mode == 2 {
                 return status::INVALID_STATE;
             }
-            VaSpace::DEVICE_DEFAULT
+            device_default_space(&device)
         } else {
             match self.classes.find(object.client, handle) {
                 None => return status::OBJECT_NOT_FOUND,
@@ -4727,6 +4794,7 @@ impl<const N: usize, A: RmAlloc> Bound<'_, N, A> {
         if !self.classes.memory.has_room() {
             return status::INSUFFICIENT_RESOURCES;
         }
+        let (aliases, alias_count) = self.classes.space_aliases::<8>(object.client, handle);
         let heap = memory::Heap {
             start: space.start,
             limit: space.limit,
@@ -4739,7 +4807,7 @@ impl<const N: usize, A: RmAlloc> Bound<'_, N, A> {
             match self
                 .classes
                 .memory
-                .virtual_alloc(object.client, handle, &mut reply, &heap)
+                .virtual_alloc(&aliases[..alias_count], &mut reply, &heap)
             {
                 Ok(range) => range,
                 Err(status) => return status,
@@ -4858,7 +4926,7 @@ impl<const N: usize, A: RmAlloc> Bound<'_, N, A> {
                 .find(client, handle)
                 .map(|object| object.backing)
             {
-                Some(Backing::Video { .. }) => memory::ADDR_SPACE_FBMEM,
+                Some(Backing::Video { .. } | Backing::Physical { .. }) => memory::ADDR_SPACE_FBMEM,
                 Some(Backing::Register { .. }) => memory::ADDR_SPACE_REGMEM,
                 Some(Backing::System { .. } | Backing::UserPages { .. }) => {
                     memory::ADDR_SPACE_SYSMEM
@@ -5348,6 +5416,18 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
                 }
                 st
             }
+            // 0x9072 GF100_DISP_SW (`dispswConstruct`): the logical head must exist. The
+            // P104-100 has no display engine, so stock refuses every head with
+            // INVALID_ARGUMENT (`[O]` EGL's four 0x9072 objects, heads 0..3).
+            CLASS_GF100_DISP_SF_USER
+                if self
+                    .channel_device(object)
+                    .ok()
+                    .and_then(|device| self.gpus.facts_mut(device.gpu_id))
+                    .is_some_and(|facts| facts.is_gp104()) =>
+            {
+                status::INVALID_ARGUMENT
+            }
             CLASS_BINARY_API
             | CLASS_DEBUGGER
             | CLASS_DEBUGGER_V2
@@ -5382,6 +5462,8 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
             | 0x90e7
             | 0x90e8
             | 0x90ec
+            // GF100_ZBC_CLEAR: GpuResource only (`_nv003324rm` -> `_nv031525rm`).
+            | 0x9096
             | 0xc3e0
             | 0xc3e1
             | channel::CLASS_FAULT_BUFFER_MAXWELL => self.child(object, Kind::BinaryApi),
@@ -5435,6 +5517,7 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
             | channel::CLASS_COPY_PASCAL_B
             | channel::CLASS_NVDEC
             | channel::CLASS_NVENC => self.engine_object(object, params),
+            c if channel::is_graphics_class(c) => self.engine_object(object, params),
             event::CLASS_OS_EVENT
             | event::CLASS_KERNEL_CALLBACK
             | event::CLASS_KERNEL_CALLBACK_EX => self.event(object, object.class, params),
@@ -6022,6 +6105,49 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
                 status::OK
             }
             CMD_FB_REGION_INFO if gpu.is_gp104() => fb_region_info_gp104(params),
+            // 0x20802a03 NV2080_CTRL_CMD_CE_GET_CAPS_V2 (`_nv057482rm`, KernelCE HAL): the
+            // two caps bytes of one copy engine. GP104 `[O]`: the fixed LCE caps of
+            // `ce_all_caps_gp104` (COPY0..COPY3 = engine types 9..12).
+            ctrl_ext6::CMD_CE_2A03
+                if gpu.is_gp104() && params.len() >= 6 && (9..13).contains(&get(params, 0)) =>
+            {
+                let mut all = [0u8; 0x84];
+                ce_all_caps_gp104(&mut all);
+                let ce = (get(params, 0) - 9) as usize;
+                params[4] = all[2 * ce];
+                params[5] = all[2 * ce + 1];
+                status::OK
+            }
+            // 0x20802a02 NV2080_CTRL_CMD_CE_GET_CE_PCE_MASK (`_nv057488rm`). GP104 `[O]`:
+            // COPY0 -> 0x1, COPY2 -> 0x2, COPY3 -> 0x4.
+            ctrl_ext3::CMD_CE_2A02
+                if gpu.is_gp104()
+                    && params.len() >= 8
+                    && matches!(get(params, 0), 9 | 0xb | 0xc) =>
+            {
+                let mask = match get(params, 0) {
+                    9 => 0x1,
+                    0xb => 0x2,
+                    _ => 0x4,
+                };
+                put(params, 4, mask);
+                status::OK
+            }
+            // 0x20800147 NV2080_CTRL_CMD_GPU_GET_ENGINE_PARTNERLIST (`_nv057798rm` ->
+            // `_nv040297rm`): the engines on the runlist and PBDMA of the asked runqueue.
+            // GP104 `[O]`: GR (1) with the Pascal channel class, runqueue 0, has COPY0 (9),
+            // the GR copy engine.
+            ctrl_ext3::CMD_GPU_0147
+                if gpu.is_gp104()
+                    && params.len() >= 0x14
+                    && get(params, 0) == 1
+                    && get(params, 4) == channel::CLASS_CHANNEL_PASCAL
+                    && get(params, 8) == 0 =>
+            {
+                put(params, 12, 1);
+                put(params, 16, 9);
+                status::OK
+            }
             CMD_FB_INFO => match &gpu.bars {
                 Some(bars) => {
                     let usable_vram = gpu
