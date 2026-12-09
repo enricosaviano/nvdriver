@@ -492,6 +492,9 @@ pub(crate) unsafe fn memory_gpu_cacheable(client: u32, handle: u32) -> bool {
                 nv_rs_core::rmapi::memory::Backing::System {
                     gpu_cacheable: true,
                     ..
+                } | nv_rs_core::rmapi::memory::Backing::UserPages {
+                    gpu_cacheable: true,
+                    ..
                 }
             )
         })

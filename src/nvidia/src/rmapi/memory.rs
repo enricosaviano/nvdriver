@@ -1397,6 +1397,8 @@ pub enum Backing {
         lock: OsToken,
         pages: OsToken,
         writable: bool,
+        /// NVOS32_ATTR2_GPU_CACHEABLE_YES (from NVOS02_FLAGS_GPU_CACHEABLE): mapped L2-cached.
+        gpu_cacheable: bool,
     },
 }
 
@@ -1820,6 +1822,7 @@ pub fn release(object: &Object, os: &mut dyn OsMemory) {
             lock,
             pages,
             writable,
+            ..
         } => {
             os.unregister_user_pages(object.gpu, pages, object.size / PAGE_4K);
             os.unlock_user_pages(lock, object.size / PAGE_4K, writable);
@@ -1894,6 +1897,7 @@ mod tests {
             lock: 0x1234,
             pages: 0x5678,
             writable: true,
+            gpu_cacheable: false,
         };
         let object = |handle| Object {
             client: 1,
@@ -1916,6 +1920,7 @@ mod tests {
                 lock: 0x9abc,
                 pages: 0x5678,
                 writable: true,
+                gpu_cacheable: false,
             }
         ));
         assert!(!table.has_backing_ref(
