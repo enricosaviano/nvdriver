@@ -115,7 +115,7 @@ def build_initramfs(guest_cmd: str, extra_modparams: str, driver: str, out_dir: 
     if driver == "stock":
         load_block = f"""
 insmod /kmods/nvidia.ko {extra_modparams} && \\
-insmod /kmods/nvidia-uvm.ko && \\
+insmod /kmods/nvidia-uvm.ko {os.environ.get("NV_RS_UVM_MODPARAMS", "")} && \\
 echo "NV_RS_VFIO_INSMOD_OK $GPU_BDFS stock" || {{ echo "NV_RS_VFIO_INSMOD_FAIL $GPU_BDFS stock"; dmesg | tail -n 40; poweroff -f; }}
 mknod -m 666 /dev/nvidiactl c 195 255 2>/dev/null || true
 i=0
