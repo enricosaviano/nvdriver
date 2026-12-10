@@ -232,6 +232,89 @@ impl<'a> Profile<'a> {
     }
 }
 
+/// Highest GPC offset a variant may carry: +300 MHz was the last stable step of the stock
+/// NVML sweep, +325 failed (`[O]` 2026-12-10, `reports/gp104-perf-rea/README.md`).
+pub const OC_CORE_MAX: u32 = 300;
+/// Highest memory offset: +2200 was stable (MCLK stops at 6003 MHz from +2000).
+pub const OC_MEM_MAX: u32 = 2200;
+
+/// Overclock selection from the `gp104_oc` / `gp104_oc_mem` module parameters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OcMode {
+    Off,
+    /// `gp104_oc=1` alone: the tune section of `gp104.fw` itself.
+    Legacy,
+    /// A recorded variant pack `gp104-oc-c<core>-m<mem>.fw` (offsets in MHz).
+    Variant {
+        core: u32,
+        mem: u32,
+    },
+    /// Outside the recorded range or grid: no overclock.
+    Refused,
+}
+
+impl OcMode {
+    /// `oc` is 0 (core +0), 1 (legacy alone, core +250 with a memory offset) or the GPC
+    /// offset in MHz (multiple of 50); `mem` the memory offset in MHz (multiple of 100).
+    pub const fn select(oc: u32, mem: u32) -> Self {
+        let core = match oc {
+            0 if mem == 0 => return Self::Off,
+            1 if mem == 0 => return Self::Legacy,
+            1 => 250,
+            core => core,
+        };
+        if core > OC_CORE_MAX
+            || !core.is_multiple_of(50)
+            || mem > OC_MEM_MAX
+            || !mem.is_multiple_of(100)
+        {
+            Self::Refused
+        } else {
+            Self::Variant { core, mem }
+        }
+    }
+}
+
+/// Length of the longest variant name, NUL included.
+pub const OC_NAME_MAX: usize = 48;
+
+/// `nvidia-rs/580.178.04/gp104-oc-c<core>-m<mem>.fw` NUL terminated into `out`; returns the
+/// length including the NUL.
+pub fn oc_firmware_name(core: u32, mem: u32, out: &mut [u8; OC_NAME_MAX]) -> usize {
+    fn put(out: &mut [u8; OC_NAME_MAX], at: &mut usize, bytes: &[u8]) {
+        for &b in bytes {
+            if let Some(slot) = out.get_mut(*at) {
+                *slot = b;
+                *at += 1;
+            }
+        }
+    }
+    fn number(out: &mut [u8; OC_NAME_MAX], at: &mut usize, value: u32) {
+        let mut digits = [0u8; 10];
+        let mut n = value;
+        let mut len = 0;
+        loop {
+            digits[len] = b'0' + (n % 10) as u8;
+            len += 1;
+            n /= 10;
+            if n == 0 {
+                break;
+            }
+        }
+        while len > 0 {
+            len -= 1;
+            put(out, at, &[digits[len]]);
+        }
+    }
+    let mut at = 0;
+    put(out, &mut at, b"nvidia-rs/580.178.04/gp104-oc-c");
+    number(out, &mut at, core);
+    put(out, &mut at, b"-m");
+    number(out, &mut at, mem);
+    put(out, &mut at, b".fw\0");
+    at
+}
+
 /// GP10x temperature sensor `NV_THERM_I2CS_SENSOR_00` (0x20460): bit 29 valid, degrees C in
 /// bits 16:8 (nouveau `gp100_temp_get`).
 pub const TEMP_SENSOR: u32 = 0x0002_0460;
@@ -374,6 +457,51 @@ impl PerfGovernor {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn oc_mode_selects_recorded_variants_only() {
+        assert_eq!(OcMode::select(0, 0), OcMode::Off);
+        assert_eq!(OcMode::select(1, 0), OcMode::Legacy);
+        assert_eq!(
+            OcMode::select(1, 2000),
+            OcMode::Variant {
+                core: 250,
+                mem: 2000
+            }
+        );
+        assert_eq!(
+            OcMode::select(0, 1400),
+            OcMode::Variant { core: 0, mem: 1400 }
+        );
+        assert_eq!(
+            OcMode::select(300, 2200),
+            OcMode::Variant {
+                core: 300,
+                mem: 2200
+            }
+        );
+        assert_eq!(
+            OcMode::select(200, 0),
+            OcMode::Variant { core: 200, mem: 0 }
+        );
+        for (oc, mem) in [(350, 0), (325, 0), (250, 2300), (250, 1050), (2, 0)] {
+            assert_eq!(OcMode::select(oc, mem), OcMode::Refused, "{oc} {mem}");
+        }
+    }
+
+    #[test]
+    fn oc_firmware_names() {
+        let mut name = [0u8; OC_NAME_MAX];
+        let len = oc_firmware_name(250, 2000, &mut name);
+        assert_eq!(
+            &name[..len],
+            b"nvidia-rs/580.178.04/gp104-oc-c250-m2000.fw\0"
+        );
+        let len = oc_firmware_name(0, 0, &mut name);
+        assert_eq!(&name[..len], b"nvidia-rs/580.178.04/gp104-oc-c0-m0.fw\0");
+        let len = oc_firmware_name(OC_CORE_MAX, OC_MEM_MAX, &mut name);
+        assert!(len < OC_NAME_MAX);
+    }
     extern crate std;
     use super::*;
     use std::vec::Vec;

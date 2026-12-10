@@ -102,6 +102,7 @@ unsafe extern "C" {
     fn nv_rs_gp104_idle_s() -> u32;
     fn nv_rs_gp104_hot_c() -> u32;
     fn nv_rs_gp104_oc() -> u32;
+    fn nv_rs_gp104_oc_mem() -> u32;
     fn nv_rs_perf_profile_log(
         index: u32,
         unit_func: u32,
@@ -2081,7 +2082,7 @@ fn runtime_gp104_perf(io: &mut PmuIo<'_, '_>, firmware: &LoadedPack) -> bool {
     if failed != 0 {
         return false;
     }
-    if gp104_oc(&profile) {
+    if gp104_oc(firmware, &profile) {
         // Overclock settings, then one P8 -> P0 cycle: stock's direct memory-clock change
         // keeps the 5005 MHz training (D2D ~281 GB/s); the SEQ switch from P8 retrains at
         // the new clock ([O] stock-oc2 trace: 302.8 GB/s after the cycle).
@@ -2099,10 +2100,19 @@ fn runtime_gp104_perf(io: &mut PmuIo<'_, '_>, firmware: &LoadedPack) -> bool {
     true
 }
 
-/// Overclocked steps: `gp104_oc=1` and the profile carries the tune section.
+/// Overclocked steps: a recorded variant pack was loaded (`gp104_oc` / `gp104_oc_mem`), or
+/// `gp104_oc=1` alone with the tune section in `gp104.fw`; the profile carries the tune section.
 #[cfg(not(nv_rs_edu_guest))]
-fn gp104_oc(profile: &perf_profile::Profile<'_>) -> bool {
-    (unsafe { nv_rs_gp104_oc() } != 0) && profile.has_section(perf_profile::SECTION_TUNE)
+fn gp104_oc(firmware: &LoadedPack, profile: &perf_profile::Profile<'_>) -> bool {
+    let mode = perf_profile::OcMode::select(unsafe { nv_rs_gp104_oc() }, unsafe {
+        nv_rs_gp104_oc_mem()
+    });
+    let selected = match mode {
+        perf_profile::OcMode::Legacy => true,
+        perf_profile::OcMode::Variant { .. } => firmware.oc_variant(),
+        perf_profile::OcMode::Off | perf_profile::OcMode::Refused => false,
+    };
+    selected && profile.has_section(perf_profile::SECTION_TUNE)
 }
 
 /// Apply one recorded perf step (`perf_profile::SECTION_*`) of the loaded profile.
@@ -2119,7 +2129,7 @@ fn gp104_perf_step(io: &mut PmuIo<'_, '_>, firmware: &LoadedPack, section: u32, 
         return;
     };
     let mode = unsafe { nv_rs_gp104_perf() };
-    let section = perf_profile::step_section(section, gp104_oc(&profile));
+    let section = perf_profile::step_section(section, gp104_oc(firmware, &profile));
     let (commands, failed, last) = gp104_perf_ops(io, profile.section(section), mode);
     unsafe { nv_rs_perf_profile_log(0xffff_fffe, section, last, failed, temperature, commands) };
 }

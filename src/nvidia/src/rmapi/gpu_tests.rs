@@ -3598,5 +3598,8 @@ fn an_unimplemented_subdevice_class_is_not_supported() {
     assert_eq!(res, 0);
     let (res, subdevice) = alloc(&mut node, &who, device, CLASS_SUBDEVICE, &[0; 4]);
     assert_eq!(res, 0);
-    assert_eq!(alloc_in(&mut node, &who, client, subdevice, 0, 0x2082, &[]), 0x56);
+    assert_eq!(
+        alloc_in(&mut node, &who, client, subdevice, 0, 0x2082, &[]),
+        0x56
+    );
 }

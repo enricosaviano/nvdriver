@@ -23,6 +23,9 @@ unsafe extern "C" {
         handle: *mut *mut c_void,
     ) -> i32;
     fn nv_rs_firmware_release(handle: *mut c_void);
+    fn nv_rs_gp104_oc() -> u32;
+    fn nv_rs_gp104_oc_mem() -> u32;
+    fn nv_rs_gp104_oc_log(core: u32, mem: u32, status: i32);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,6 +39,8 @@ pub struct LoadedPack {
     handle: NonNull<c_void>,
     data: NonNull<u8>,
     size: usize,
+    /// GP104: this is a recorded overclock variant pack (`gp104_oc` / `gp104_oc_mem`).
+    oc_variant: bool,
 }
 
 impl LoadedPack {
@@ -60,7 +65,12 @@ impl LoadedPack {
                 }
                 return Err(Error::Request(-5));
             };
-            let loaded = Self { handle, data, size };
+            let loaded = Self {
+                handle,
+                data,
+                size,
+                oc_variant: false,
+            };
             // Validate once here; `pack` relies on it.
             Pack::parse(loaded.bytes()).map_err(Error::Format)?;
             Ok(loaded)
@@ -78,8 +88,41 @@ impl LoadedPack {
     /// Load and validate the GP104 container of the staged first open.
     /// # Safety
     /// Same requirements as [`Self::request_gv100`].
+    ///
+    /// With an overclock variant selected (`gp104_oc` / `gp104_oc_mem`) the variant pack
+    /// `gp104-oc-c<core>-m<mem>.fw` (the same container plus its recorded tune sections) is
+    /// loaded instead; when it is missing, `gp104.fw` without overclock.
     pub unsafe fn request_gp104(pci: *mut c_void) -> Result<Self, Error> {
+        use nv_rs_core::gpu::perf_profile::{self, OcMode};
+        let mode = OcMode::select(unsafe { nv_rs_gp104_oc() }, unsafe { nv_rs_gp104_oc_mem() });
+        let mut status = 0;
+        let (mut core, mut mem) = (0, 0);
+        if let OcMode::Variant { core: c, mem: m } = mode {
+            (core, mem) = (c, m);
+            let mut name = [0u8; perf_profile::OC_NAME_MAX];
+            perf_profile::oc_firmware_name(core, mem, &mut name);
+            match unsafe { Self::request_named(pci, &name) } {
+                Ok(mut pack) => {
+                    pack.oc_variant = true;
+                    unsafe { nv_rs_gp104_oc_log(core, mem, 0) };
+                    return Ok(pack);
+                }
+                Err(Error::Request(errno)) => status = errno,
+                Err(Error::Format(_)) => status = -22,
+            }
+        }
+        if mode == OcMode::Refused {
+            status = 1;
+        }
+        if status != 0 {
+            unsafe { nv_rs_gp104_oc_log(core, mem, status) };
+        }
         unsafe { Self::request_named(pci, GP104) }
+    }
+
+    /// Loaded as a recorded overclock variant ([`Self::request_gp104`]).
+    pub fn oc_variant(&self) -> bool {
+        self.oc_variant
     }
 
     /// Load and validate the Maxwell/Pascal pre-GSP container for `chip_id`.
