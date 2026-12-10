@@ -34,3 +34,8 @@ __pycache__/
 /captures/*.jsonl
 /captures/*.stdout
 /captures/*.stderr
+
+# Local tooling for this workspace's own analysis host (Ghidra headless helper); not published.
+tools/rea/
+# Kbuild dependency files (the two tracked upstream ones are left as they are).
+kernel-open/**/.*.o.d
