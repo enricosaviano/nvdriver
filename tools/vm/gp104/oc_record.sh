@@ -28,12 +28,6 @@ BASE="--pre-trace=$G/mmiotrace-stock-cuda.txt --boost=$G/pmu-stream-boost.json:1
 --boost=$G/pmu-stream-boost.json:314-321 --cool=$G/pmu-stream-boost.json:306-313 \
 --down=$G/pmu-stream-boost.json:176-188 --up=$G/pmu-stream-boost.json:273-285 \
 --up=$G/pmu-stream-boost.json:289-302"
-# --skip-cmds applies to every stream: it must not hit a base command.
-for n in $(echo "$ARGS" | sed 's/.*--skip-cmds=//' | tr , ' '); do
-    for r in 105-128 314-321 306-313 176-188 273-285 289-302; do
-        [ "$n" -ge "${r%-*}" ] && [ "$n" -le "${r#*-}" ] && { echo "skip $n hits base range $r"; exit 1; }
-    done
-done
 python3 tools/vm/gp104/make_perf_profile.py $G/pmu-stream.json $G/gp104.fw.orig $OUT $BASE $ARGS
 gzip -f $G/oc/pmu-stream-$TAG.json
 rm -f $T

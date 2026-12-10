@@ -15,7 +15,8 @@ Dropped: unit 0x0a (ACR: our driver bootstraps the LS falcons itself), the comma
 GR/FECS start (#57..#70), and everything after the P0 perf change (#104.., runtime traffic).
 
 Usage: make_perf_profile.py <pmu-stream.json> <gp104.fw in> <gp104.fw out> [--list]
-       [--skip-units=3,6] [--skip-cmds=12,13]  (bisection)
+       [--skip-units=3,6] [--skip-cmds=12,13]  (bisection; --skip-cmds applies to every stream)
+       [--oc-skip=206,207]  (drop these command numbers only inside the sections 5-9)
        [--boost|--cool|--down|--up=<stream.json>:<first>-<last>]  (perf-step sections 1-4:
         top GPU-boost step, thermal fallback step, P0->P8, P8->P0; repeatable)
        [--pre-trace=<stock mmiotrace>]  (prepend RM's FB pad/VREF bank writes made before the PMU)
@@ -40,6 +41,7 @@ ELEMENT = 0x800
 KEEP = set(range(1, 57)) | set(range(71, 104))
 SKIP_UNITS = set()
 SKIP_CMDS = set()
+OC_SKIP = set()  # --oc-skip: command numbers dropped only inside sections 5-9
 BOOST_GPC2CLK = 3796000  # [O] pmu-stream-boost.json #316 (CLK f0b word 6) and #321 (PERF f0a word 5)
 GPC2CLK = None
 POWER_LIMIT = None
@@ -115,6 +117,8 @@ def build(cmds, listing, trace=None):
         unit = e[8]
         req = e[0x14:heap]
         if unit == 0x0A or unit in SKIP_UNITS or c["n"] in SKIP_CMDS:
+            continue
+        if c.get("section_id", 0) >= 5 and c["n"] in OC_SKIP:
             continue
         assert req[1] == unit and len(req) >= 0x10, c["n"]
         if GPC2CLK and c.get("boost"):
@@ -200,6 +204,8 @@ def main():
             SKIP_UNITS.update(int(x, 16) for x in a.split("=", 1)[1].split(","))
         if a.startswith("--skip-cmds="):
             SKIP_CMDS.update(int(x) for x in a.split("=", 1)[1].split(","))
+        if a.startswith("--oc-skip="):
+            OC_SKIP.update(int(x) for x in a.split("=", 1)[1].split(","))
         if a.startswith("--gpc2clk="):
             global GPC2CLK
             GPC2CLK = int(a.split("=", 1)[1])
@@ -221,7 +227,8 @@ def main():
                 path, span = a[len(prefix):].rsplit(":", 1)
                 lo, hi = (int(x) for x in span.split("-"))
                 sections.setdefault(sid, []).extend(
-                    dict(c, boost=True) for c in json.load(open(path)) if lo <= c["n"] <= hi)
+                    dict(c, boost=True, section_id=sid) for c in json.load(open(path))
+                    if lo <= c["n"] <= hi)
     for sid in sorted(sections):
         cmds = cmds + [{"section": sid}] + sections[sid]
     blob, stats = build(cmds, "--list" in sys.argv, trace)
