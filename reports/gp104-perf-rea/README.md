@@ -386,3 +386,22 @@ Units seen:
 2. Implement the GP104 state-load sequence after level 9 (PMU running), in stock order.
 3. Then the perf change (CLK func 0x0b / PERF), and measure with `perf_probe`.
 4. Phase 2 overrides (clock and power limits, GDDR5X timings) build on the same objects.
+
+## Safe clock / power limits (2026-12-10)
+
+Stock 580.196.11 in the VFIO VM, NVML offsets one axis at a time (`tools/vm/gp104/oc_sweep.sh`:
+boost load, then two `perf_probe` runs per step, stop at the first error), PL 217 W `[O]`.
+
+- **Power limit:** NVML range 90–217 W. 217 W is the board maximum (VBIOS); not raised.
+- **Memory alone:** stable up to +2200. MCLK tops out at 6003 MHz from +2000 (12 Gbps, D2D
+  346 GB/s vs 287 at default). Odd offsets (+1300/1500/1700/1900) give 5–8 % less bandwidth than
+  their even neighbours (likely a timing-table step).
+- **Core alone:** +200 2075 MHz, +250 2126, +300 2176 stable; **+325 fails** (one probe hung,
+  the other counted 19 wrong results). Limit +300, safe +250.
+- **Soak at +250 / +2000** (`tools/vm/gp104/oc_soak.sh`): Llama-3.2-3B pp512 1524.7 ± 3.3,
+  tg128 **87.16** (default 75.6, +15 %); SmolLM2 output sha c95e5b2a34ccf290; five `perf_probe`
+  runs D2D 344–346 GB/s, SM 2114 MHz, 0 VRAM errors; peak 208 W (two samples at the SW power cap),
+  peak 53 °C.
+
+Recommended setting: core +250, memory +2000, PL 217 W. The `gp104_oc=1` profile of nvidia_rs
+still carries +250 / +1100; it needs a new stock recording at +2000 to follow.
