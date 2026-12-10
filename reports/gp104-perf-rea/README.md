@@ -393,11 +393,13 @@ Stock 580.196.11 in the VFIO VM, NVML offsets one axis at a time (`tools/vm/gp10
 boost load, then two `perf_probe` runs per step, stop at the first error), PL 217 W `[O]`.
 
 - **Power limit:** NVML range 90–217 W. 217 W is the board maximum (VBIOS); not raised.
-- **Memory alone:** stable up to +2200. MCLK tops out at 6003 MHz from +2000 (12 Gbps, D2D
-  346 GB/s vs 287 at default). Odd offsets (+1300/1500/1700/1900) give 5–8 % less bandwidth than
+- **Memory alone:** stable up to +2000, MCLK 6003 MHz (12 Gbps, D2D 346 GB/s vs 287 at
+  default). Correction: NVML refuses more than +2000 (`nvmlDeviceSetMemClkVfOffset` status 999,
+  offset stays where it was), so the sweep's "+2100 / +2200" steps were still +2000. Odd offsets (+1300/1500/1700/1900) give 5–8 % less bandwidth than
   their even neighbours (likely a timing-table step).
-- **Core alone:** +200 2075 MHz, +250 2126, +300 2176 stable; **+325 fails** (one probe hung,
-  the other counted 19 wrong results). Limit +300, safe +250.
+- **Core alone:** +200 2075 MHz, +250 2126, +300 2176 stable in the short sweep; **+325 fails**
+  (one probe hung, the other counted 19 wrong results). Under the recording load +300 with a
+  memory offset raised Xid 13 (SM warp exception, out-of-range address) on stock: limit +250.
 - **Soak at +250 / +2000** (`tools/vm/gp104/oc_soak.sh`): Llama-3.2-3B pp512 1524.7 ± 3.3,
   tg128 **87.16** (default 75.6, +15 %); SmolLM2 output sha c95e5b2a34ccf290; five `perf_probe`
   runs D2D 344–346 GB/s, SM 2114 MHz, 0 VRAM errors; peak 208 W (two samples at the SW power cap),
@@ -405,3 +407,29 @@ boost load, then two `perf_probe` runs per step, stop at the first error), PL 21
 
 Recommended setting: core +250, memory +2000, PL 217 W. The `gp104_oc=1` profile of nvidia_rs
 still carries +250 / +1100; it needs a new stock recording at +2000 to follow.
+
+## Selectable overclock (`gp104_oc` / `gp104_oc_mem`, 2026-12-10)
+
+`gp104_oc` = GPC offset 0 / 200 / 250, `gp104_oc_mem` = memory offset 0 or 1000..2000 in steps
+of 200; anything else is refused (log line, no overclock). A selection loads
+`nvidia-rs/580.178.04/gp104-oc-c<core>-m<mem>.fw`: the base container plus sections 5-9
+recorded from stock under NVML at that setting (`tools/vm/gp104/oc_record.sh`, all variants
+`oc_matrix.sh`). A missing pack falls back to `gp104.fw` without overclock. `gp104_oc=1` alone
+still runs the tune sections of `gp104.fw` (+250 / +1100). 20 variants, 3.5-4.4 MB each.
+
+Section rule (`oc_sections.py`): tune = commands from MARK set-pl to the first gap over 1 s;
+OC boost = first load cluster through the first perf change at its highest GPC2CLK, OC cool =
+the change before it (same relation as the base profile); OC P8 / P0 = the perf change of the
+first cluster with an LPQ unit 0x02 command / of the next one that also switches the memory
+clock, P0 without its 2nd and 3rd commands (`--oc-skip`, scoped to sections 5-9). It reproduces
+the hand-picked oc2/oc3 ranges; the oc3 pack rebuilds bit-identical.
+
+`tools/vm/gp104/oc_verify.sh`, every variant on nvidia_rs `[G]`: all steps 0 failed commands,
+0 VRAM errors; second `perf_probe` D2D by memory offset 0: 287, +1000: 317, +1200: 322,
++1400: 328, +1600: 333, +1800: 339, +2000: 346 GB/s; SM 1877 / 2050-2063 / 2088-2114 MHz for
+core 0 / +200 / +250. The first probe right after the load is sometimes lower (112-230 GB/s)
+on both drivers: it starts while the clocks change step.
+
+nvidia_rs `gp104_oc=250 gp104_oc_mem=2000` `[G]`: Llama-3.2-3B pp512 1540.95 ± 25.76, tg128
+**87.53** ± 0.01 (stock at the same setting 1524.7 / 87.16; default 1375.8 / 75.59); SmolLM2
+sha c95e5b2a34ccf290; D2D 344-346 GB/s, SM 2126 MHz, 0 VRAM errors.

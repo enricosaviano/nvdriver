@@ -160,18 +160,18 @@ module_param(gp104_hot_c, uint, 0644);
 MODULE_PARM_DESC(gp104_hot_c, "GP104: GPU temperature (C) at which the top boost step gives way to the lower one (back below hot-8)");
 static unsigned int gp104_oc = 0;
 module_param(gp104_oc, uint, 0444);
-MODULE_PARM_DESC(gp104_oc, "GP104: GPC clock offset of a recorded stock overclock (power limit 217 W): 0=none, 200/250/300 = +MHz (loads gp104-oc-c<oc>-m<gp104_oc_mem>.fw), 1 alone = the tune sections in gp104.fw (+250 MHz / memory +1100)");
+MODULE_PARM_DESC(gp104_oc, "GP104: GPC clock offset of a recorded stock overclock (power limit 217 W): 0=none, 200/250 = +MHz (loads gp104-oc-c<oc>-m<gp104_oc_mem>.fw), 1 alone = the tune sections in gp104.fw (+250 MHz / memory +1100)");
 u32 nv_rs_gp104_oc(void) { return gp104_oc; }
 static unsigned int gp104_oc_mem = 0;
 module_param(gp104_oc_mem, uint, 0444);
-MODULE_PARM_DESC(gp104_oc_mem, "GP104: memory clock offset of the recorded overclock, +MHz in steps of 100 up to 2200 (MCLK stops at 6003 MHz from +2000); 0=none");
+MODULE_PARM_DESC(gp104_oc_mem, "GP104: memory clock offset of the recorded overclock: 0=none, 1000/1200/1400/1600/1800/2000 = +MHz (2000 = MCLK 6003 MHz, the most stock NVML accepts)");
 u32 nv_rs_gp104_oc_mem(void) { return gp104_oc_mem; }
 void nv_rs_gp104_oc_log(u32 core, u32 mem, int status)
 {
     if (status == 0)
         pr_info("nvidia_rs: GP104 overclock GPC +%u MHz, memory +%u MHz, power limit 217 W\n", core, mem);
     else if (status == 1)
-        pr_warn("nvidia_rs: GP104 overclock gp104_oc=%u gp104_oc_mem=%u refused (GPC <= +300 in steps of 50, memory <= +2200 in steps of 100); running without overclock\n",
+        pr_warn("nvidia_rs: GP104 overclock gp104_oc=%u gp104_oc_mem=%u refused (GPC 0/200/250, memory 0 or 1000..2000 in steps of 200); running without overclock\n",
                 gp104_oc, gp104_oc_mem);
     else
         pr_warn("nvidia_rs: GP104 overclock pack gp104-oc-c%u-m%u.fw not loaded (%d); running without overclock\n",

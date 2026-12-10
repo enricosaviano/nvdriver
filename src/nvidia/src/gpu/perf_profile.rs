@@ -232,11 +232,16 @@ impl<'a> Profile<'a> {
     }
 }
 
-/// Highest GPC offset a variant may carry: +300 MHz was the last stable step of the stock
-/// NVML sweep, +325 failed (`[O]` 2026-12-10, `reports/gp104-perf-rea/README.md`).
-pub const OC_CORE_MAX: u32 = 300;
-/// Highest memory offset: +2200 was stable (MCLK stops at 6003 MHz from +2000).
-pub const OC_MEM_MAX: u32 = 2200;
+/// Highest GPC offset a variant may carry. `[O]` 2026-12-10, `reports/gp104-perf-rea/README.md`:
+/// +300 passed the short stock sweep but raised Xid 13 (SM warp exception) under load with a
+/// memory offset; +325 failed outright.
+pub const OC_CORE_MAX: u32 = 250;
+/// Highest memory offset: stock NVML refuses more than +2000 (status 999), MCLK 6003 MHz.
+pub const OC_MEM_MAX: u32 = 2000;
+/// Recorded memory offsets start here and go up in steps of [`OC_MEM_STEP`] (odd steps of
+/// 100 measured 5-8 % less bandwidth than their even neighbours).
+pub const OC_MEM_MIN: u32 = 1000;
+pub const OC_MEM_STEP: u32 = 200;
 
 /// Overclock selection from the `gp104_oc` / `gp104_oc_mem` module parameters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -255,7 +260,8 @@ pub enum OcMode {
 
 impl OcMode {
     /// `oc` is 0 (core +0), 1 (legacy alone, core +250 with a memory offset) or the GPC
-    /// offset in MHz (multiple of 50); `mem` the memory offset in MHz (multiple of 100).
+    /// offset in MHz (200 or 250); `mem` the memory offset in MHz (0 or 1000..=2000 in steps
+    /// of 200).
     pub const fn select(oc: u32, mem: u32) -> Self {
         let core = match oc {
             0 if mem == 0 => return Self::Off,
@@ -263,11 +269,12 @@ impl OcMode {
             1 => 250,
             core => core,
         };
-        if core > OC_CORE_MAX
-            || !core.is_multiple_of(50)
-            || mem > OC_MEM_MAX
-            || !mem.is_multiple_of(100)
-        {
+        let core_ok = matches!(core, 0 | 200 | 250);
+        let mem_ok = mem == 0
+            || (mem >= OC_MEM_MIN
+                && mem <= OC_MEM_MAX
+                && (mem - OC_MEM_MIN).is_multiple_of(OC_MEM_STEP));
+        if !core_ok || !mem_ok {
             Self::Refused
         } else {
             Self::Variant { core, mem }
@@ -474,17 +481,33 @@ mod tests {
             OcMode::Variant { core: 0, mem: 1400 }
         );
         assert_eq!(
-            OcMode::select(300, 2200),
+            OcMode::select(250, 2000),
             OcMode::Variant {
-                core: 300,
-                mem: 2200
+                core: 250,
+                mem: 2000
+            }
+        );
+        assert_eq!(
+            OcMode::select(200, 1200),
+            OcMode::Variant {
+                core: 200,
+                mem: 1200
             }
         );
         assert_eq!(
             OcMode::select(200, 0),
             OcMode::Variant { core: 200, mem: 0 }
         );
-        for (oc, mem) in [(350, 0), (325, 0), (250, 2300), (250, 1050), (2, 0)] {
+        for (oc, mem) in [
+            (300, 0),
+            (350, 0),
+            (100, 0),
+            (250, 2200),
+            (250, 1100),
+            (250, 800),
+            (250, 1050),
+            (2, 0),
+        ] {
             assert_eq!(OcMode::select(oc, mem), OcMode::Refused, "{oc} {mem}");
         }
     }
