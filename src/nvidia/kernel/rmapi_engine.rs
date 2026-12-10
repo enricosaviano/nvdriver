@@ -2358,6 +2358,83 @@ impl LiveEngine {
         ScrubCeOutcome::Done
     }
 
+    /// Pascal RM-owned GR context (`kgrctxAllocCtxBuffers`, `_nv019334rm`): the group's MAIN
+    /// buffer is a VRAM copy of the FECS-saved golden image; the global circular buffers it
+    /// references are mapped at their golden VAs in the channel's page directory, and the
+    /// channel's `NV_RAMIN_ENGINE_WFI_PTR` points at the copy (physical, local memory).
+    #[inline(never)]
+    fn pascal_rm_gr_ctx(&mut self, object: &GrObject) -> NvStatus {
+        let main_sz = self.gr_ctx_sizes[0].size;
+        if !self.active || self.pci.is_null() || self.gr_ctx_vram == 0 || main_sz == 0 {
+            return status::OK;
+        }
+        let instance = object.instance.address;
+        if self.pramin_read32(instance + 0x210) != 0 {
+            return status::OK;
+        }
+        let existing = self
+            .tsg_gr_ctxs
+            .iter()
+            .find(|slot| slot.active && slot.group_id == object.group)
+            .map(|slot| slot.vram);
+        let vram = match existing {
+            Some(vram) => vram,
+            None => {
+                let reuse = self
+                    .tsg_gr_ctxs
+                    .iter()
+                    .position(|slot| !slot.active && slot.vram != 0);
+                let vram = match reuse {
+                    Some(pos) => self.tsg_gr_ctxs.as_slice()[pos].vram,
+                    None => match self.alloc_vram(main_sz, 0x1000) {
+                        Some(vram) => vram,
+                        None => return status::NO_MEMORY,
+                    },
+                };
+                self.pramin_copy(vram, self.gr_ctx_vram, main_sz);
+                self.flush_bus();
+                let slot = TsgGrCtx {
+                    active: true,
+                    group_id: object.group,
+                    vram,
+                };
+                match reuse {
+                    Some(pos) => self.tsg_gr_ctxs.as_mut_slice()[pos] = slot,
+                    None => {
+                        if self.tsg_gr_ctxs.push(slot).is_none() {
+                            return status::NO_MEMORY;
+                        }
+                    }
+                }
+                vram
+            }
+        };
+        let pdb_lo = self.pramin_read32(instance + 0x200);
+        let pdb_hi = self.pramin_read32(instance + 0x204);
+        if pdb_lo & 0x3 == 0 {
+            let pde3 = u64::from(pdb_lo & !0xfff) | (u64::from(pdb_hi & 0xff) << 32);
+            self.uvm_map_global_ctx_in_pde3(pde3);
+        }
+        let rl_bit = 1u32;
+        let sched = self.rd32(SCHED_DISABLE_REG);
+        self.wr32(SCHED_DISABLE_REG, sched | rl_bit);
+        self.wr32(RUNLIST_PREEMPT_REG, rl_bit);
+        for _ in 0..50_000 {
+            if (self.rd32(RUNLIST_PREEMPT_REG) & rl_bit) == 0 {
+                break;
+            }
+            unsafe { nv_rs_os_busy_us(1) };
+        }
+        self.pramin_write32(instance + 0x210, (vram as u32) & !0xfff);
+        self.pramin_write32(instance + 0x214, ((vram >> 32) as u32) & 0xff);
+        let ramfc_ac = self.pramin_read32(instance + 0xac);
+        self.pramin_write32(instance + 0xac, ramfc_ac | 0x1_0000);
+        self.flush_bus();
+        self.wr32(SCHED_DISABLE_REG, sched & !rl_bit);
+        self.flush_bus();
+        status::OK
+    }
+
     /// Returns a per-TSG GR MAIN context buffer in VRAM, initializing it on first use by
     /// copying the immutable FECS-saved golden context image (`gr_ctx_vram`, `_nv033210rm`).
     /// Propagates `NV_ERR_TIMEOUT` (`0x65`) when a timed-out CE scrub/copy cannot be retired so
@@ -3810,7 +3887,41 @@ impl Engine for LiveEngine {
         status::OK
     }
 
-    fn gr_object_alloc(&mut self, _gpu: u32, _object: &GrObject) -> NvStatus {
+    fn gr_object_alloc(&mut self, _gpu: u32, object: &GrObject) -> NvStatus {
+        // `kgrctxAllocCtxBuffers` + `_nv019334rm` for a channel whose space the RM owns: on
+        // Pascal nobody promotes the context (no UVM registration, e.g. EGL), so the RM gives
+        // the group a copy of the golden image and commits it to the channel's instance block.
+        if self.arch_mode.is_pascal() && !object.external_space {
+            return self.pascal_rm_gr_ctx(object);
+        }
+        status::OK
+    }
+
+    fn gr_zcull_bind(
+        &mut self,
+        _gpu: u32,
+        group: u32,
+        channel: u32,
+        mode: u32,
+        ptr: u32,
+    ) -> NvStatus {
+        let Some(vram) = self
+            .tsg_gr_ctxs
+            .iter()
+            .find(|slot| slot.active && slot.group_id == group)
+            .map(|slot| slot.vram)
+        else {
+            return status::INVALID_STATE;
+        };
+        // `_nv031767rm`: channel disabled and preempted around the context-image update;
+        // main image +0x1c = ZCULL mode (`2` SEPARATE_BUFFER, else `1` NO_CTXSW) and the
+        // GP10x HAL `_nv031765rm` writes +0x20 = zcull VA >> 8.
+        let _ = self.disable(0, channel);
+        let _ = self.preempt_group(0, group, true, None);
+        self.pramin_write32(vram + 0x1c, mode);
+        self.pramin_write32(vram + 0x20, ptr);
+        self.flush_bus();
+        let _ = self.enable(0, channel);
         status::OK
     }
 
@@ -4478,12 +4589,8 @@ impl LiveEnginePool {
                     }
                 }
                 let fused_off = nvl::nvlink_is_fused_off(eng);
-                let topo = nvl::select_gv100_pce2lce_topology(
-                    fused_off,
-                    0,
-                    max_links,
-                    num_peers as u32,
-                );
+                let topo =
+                    nvl::select_gv100_pce2lce_topology(fused_off, 0, max_links, num_peers as u32);
                 let mut topo_key = 0u64;
                 for i in 0..9usize {
                     topo_key |= u64::from(topo.pce2lce[i] & 0xf) << (i * 4);
@@ -5141,6 +5248,20 @@ impl Engine for LiveEnginePool {
     fn gr_object_alloc(&mut self, gpu: u32, object: &GrObject) -> NvStatus {
         match self.by_gpu_mut(gpu) {
             Some(e) => e.gr_object_alloc(gpu, object),
+            None => status::INVALID_STATE,
+        }
+    }
+
+    fn gr_zcull_bind(
+        &mut self,
+        gpu: u32,
+        group: u32,
+        channel: u32,
+        mode: u32,
+        ptr: u32,
+    ) -> NvStatus {
+        match self.by_gpu_mut(gpu) {
+            Some(e) => e.gr_zcull_bind(gpu, group, channel, mode, ptr),
             None => status::INVALID_STATE,
         }
     }

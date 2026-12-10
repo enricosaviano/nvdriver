@@ -516,6 +516,19 @@ pub trait Engine {
     /// buffers' release. Precondition: FECS.
     fn gr_object_free(&mut self, gpu: u32, object: &GrObject);
 
+    /// `0x20800a04` `_nv057917rm` -> `_nv031771rm` -> `_nv031767rm`: write the ZCULL mode
+    /// (+0x1c) and pointer (+0x20, VA >> 8) of the group's RM-owned main context image.
+    fn gr_zcull_bind(
+        &mut self,
+        _gpu: u32,
+        _group: u32,
+        _channel: u32,
+        _mode: u32,
+        _ptr: u32,
+    ) -> NvStatus {
+        status::NOT_SUPPORTED
+    }
+
     /// `kgrctxGetCtxBufferInfo`: size and alignment of each context buffer of the group
     /// (group-local and global), in the order the original lists them. Fails when the
     /// buffers do not exist. No hardware access once they are allocated.
@@ -2786,6 +2799,46 @@ impl<A: RmAlloc> Table<A> {
             }
         }
         result
+    }
+
+    /// 0x20801208 `NV2080_CTRL_CMD_GR_CTXSW_ZCULL_BIND` (`_nv058155rm` forwards to
+    /// 0x20800a04 `_nv057917rm` -> `_nv031771rm`): `{hClient, hChannel, vMemPtr u64,
+    /// zcullMode}`. A handle that is not a channel is INVALID_CHANNEL (`_nv000099rm`); a mode
+    /// other than NO_CTXSW (1) or SEPARATE_BUFFER (2) is INVALID_ARGUMENT; NO_CTXSW keeps no
+    /// pointer. GP10x stores `vMemPtr >> 8` in 32 bits (`_nv031765rm`).
+    #[inline(never)]
+    pub fn zcull_bind(&mut self, engine: &mut dyn Engine, client: u32, params: &[u8]) -> NvStatus {
+        if params.len() < 24 {
+            return status::INVALID_ARGUMENT;
+        }
+        let chan_client = match word(params, 0) {
+            0 => client,
+            other => other,
+        };
+        let handle = word(params, 4);
+        let Some(ch) = self
+            .channels
+            .iter()
+            .flatten()
+            .find(|ch| ch.client == chan_client && ch.handle == handle)
+            .copied()
+        else {
+            return status::INVALID_CHANNEL;
+        };
+        let mode = word(params, 16);
+        let ptr = match mode {
+            1 => 0,
+            2 => {
+                let va = quad(params, 8) >> 8;
+                if va > u64::from(u32::MAX) {
+                    return status::INVALID_ARGUMENT;
+                }
+                va as u32
+            }
+            _ => return status::INVALID_ARGUMENT,
+        };
+        let group_id = self.group(chan_client, ch.group).map_or(0, |g| g.id);
+        engine.gr_zcull_bind(ch.gpu, group_id, ch.id, mode, ptr)
     }
 
     /// 0x2080012c `NV2080_CTRL_CMD_GPU_EVICT_CTX` (`_nv057781rm` -> `_nv033786rm`, 20 bytes).

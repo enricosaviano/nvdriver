@@ -5329,6 +5329,9 @@ impl<const N: usize, A: RmAlloc> Bound<'_, N, A> {
             (Kind::Subdevice, channel::CMD_EVICT_CTX) => {
                 channels.evict_ctx(&mut *self.engine, client, params)
             }
+            (Kind::Subdevice, crate::rmapi::ctrl_ext6::CMD_GR_1208) => {
+                channels.zcull_bind(&mut *self.engine, client, params)
+            }
             _ => status::NOT_SUPPORTED,
         }
     }
@@ -5794,7 +5797,12 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
                 | channel::CMD_CTX_BUFFER_SIZE
                 | channel::CMD_PROMOTE_CTX
                 | channel::CMD_EVICT_CTX
-        ) {
+        ) || (method.id == crate::rmapi::ctrl_ext6::CMD_GR_1208
+            && self
+                .gpus
+                .facts_mut(entry.gpu_id)
+                .is_some_and(|facts| facts.is_gp104()))
+        {
             return self.channel_control(object, &entry, method.id, params);
         }
         if matches!(
@@ -6885,6 +6893,16 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
             vaspace::CMD_VA_CAPS => self.va_caps(&entry, params),
             // 0x801104 NV0080_CTRL_CMD_GR_GET_INFO (`_nv022239rm`): a null list is 0x1f, the
             // count is clamped to 0x3a, then the subdevice GR info body (`_nv013957rm`).
+            // 0x801707 NV0080_CTRL_CMD_FIFO_GET_ENGINE_CONTEXT_PROPERTIES (`_nv022186rm`): the
+            // largest +4 / +8 the engine's context-buffer HAL (`_nv034062rm`) reports over the
+            // device's GPUs. GP104 `[O]`: engine 8 (GRAPHICS_ZCULL) answers 0x1000 / 0xa0800.
+            crate::rmapi::ctrl_ext5::CMD_DEV_FIFO17_1707
+                if gpu.is_gp104() && params.len() >= 12 && get(params, 0) == 8 =>
+            {
+                put(params, 4, 0x1000);
+                put(params, 8, 0xa_0800);
+                status::OK
+            }
             crate::rmapi::ctrl_ext7::CMD_DEV_1104 => {
                 let count = (get(params, 0) as usize).min(0x3a);
                 if params.len() < 16 || quad(params, 8) == 0 {
