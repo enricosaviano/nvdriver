@@ -177,6 +177,10 @@ Benchmarks with `--smp 6` (all six FX-6300 cores; earlier runs used 2):
 | Llama-3.2-3B Q4_K_M pp512 | 1337 | 1331 | **1482** |
 | Llama-3.2-3B Q4_K_M tg128 | **75.2** | 66.4–66.9 | 72.8 |
 
+Rerun 2026-12-10 `[G]` (nvidia_rs default, after the EGL work and Pascal non-stall events, `--smp 6`):
+SmolLM2 pp512 13794 ± 152, tg128 204.9 ± 0.5, output sha c95e5b2a34ccf290; Llama-3.2-3B pp512
+1375.8, tg128 75.59.
+
 The tg128 gap was closed on 2026-12-09: 75.68 vs 75.67, and 83.55 with `gp104_oc=1`. See
 "3B decode gap closed" below.
 
