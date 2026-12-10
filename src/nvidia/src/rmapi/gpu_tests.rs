@@ -3585,3 +3585,18 @@ fn a_physical_descriptor_takes_no_frames_from_the_allocator() {
     let (rc, top) = escape_call(&mut node, &call, &heap, &mut Vec::new());
     assert_eq!((rc, word(&top, 0x14)), (0, status::OK.0));
 }
+
+#[test]
+fn an_unimplemented_subdevice_class_is_not_supported() {
+    // tests/vm/rmapi_user_test.c relies on 0x2082 (NV20_SUBDEVICE_DIAG) staying unimplemented.
+    let mut node = Box::new(Node::new());
+    node.gpus.add(v100(0)).unwrap();
+    node.gpu_open(0).unwrap();
+    let who = caller(0, true, 1);
+    let client = root(&mut node, &who);
+    let (res, device) = alloc(&mut node, &who, client, CLASS_DEVICE, &device_block(client));
+    assert_eq!(res, 0);
+    let (res, subdevice) = alloc(&mut node, &who, device, CLASS_SUBDEVICE, &[0; 4]);
+    assert_eq!(res, 0);
+    assert_eq!(alloc_in(&mut node, &who, client, subdevice, 0, 0x2082, &[]), 0x56);
+}
