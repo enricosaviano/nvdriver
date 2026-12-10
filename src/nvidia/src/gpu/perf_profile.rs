@@ -38,7 +38,8 @@ pub const SECTION_COOL: u32 = 2;
 pub const SECTION_DOWN: u32 = 3;
 /// P8 -> P0 base; a boost section follows it.
 pub const SECTION_UP: u32 = 4;
-/// Overclock settings ([O] stock under NVML: power limit 217 W, GPC +100 MHz, memory +500 MHz):
+/// Overclock settings ([O] stock under NVML: power limit 217 W, GPC +250 MHz, memory +1100;
+/// recording `pmu-stream-oc3.json`, the first one was +100 / +500):
 /// the PMGR / CLK / PERF BOARDOBJGRP sets and perf changes RM sends for them, replayed once
 /// after the load. Sections 6..9 are the overclocked boost / cool / P8 / P0 steps.
 pub const SECTION_TUNE: u32 = 5;

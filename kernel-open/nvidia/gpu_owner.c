@@ -160,7 +160,7 @@ module_param(gp104_hot_c, uint, 0644);
 MODULE_PARM_DESC(gp104_hot_c, "GP104: GPU temperature (C) at which the top boost step gives way to the lower one (back below hot-8)");
 static unsigned int gp104_oc = 0;
 module_param(gp104_oc, uint, 0444);
-MODULE_PARM_DESC(gp104_oc, "GP104: overclock with the recorded stock settings (power limit 217 W, GPC +100 MHz, memory +500 MHz); needs the TUNE section in gp104.fw (0=off, 1=on)");
+MODULE_PARM_DESC(gp104_oc, "GP104: overclock with the recorded stock settings (power limit 217 W, GPC +250 MHz, memory +1100); needs the TUNE section in gp104.fw (0=off, 1=on)");
 u32 nv_rs_gp104_oc(void) { return gp104_oc; }
 /* The closed RM's passthrough flag (GPU+0x4de6, NV0080 0x800289 mode 1): a hypervisor is
  * present and this is not a vGPU. Same test as ga10x_adapter.c's is_passthru. */
