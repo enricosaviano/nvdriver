@@ -292,6 +292,11 @@ const GOLDEN_BUNDLE_CB_SIZE: u32 = 0x3000;
 const GOLDEN_PAGEPOOL_VA: u64 = 0x1_0020_0000;
 const GOLDEN_PAGEPOOL_SIZE: u64 = 0x2_0000;
 const GOLDEN_CTX_VA: u64 = 0x1_0040_0000;
+/// Pascal RM-owned GR main contexts: one window per `tsg_gr_ctxs` slot, mapped in the
+/// channel's page directory below the video engine contexts at 0x7f_fff0_0000.
+const PASCAL_GR_CTX_VA: u64 = 0x7f_f000_0000;
+const PASCAL_GR_CTX_WINDOW: u64 = 0x20_0000;
+const PASCAL_GR_CTX_SLOTS: usize = 0x7f;
 const GOLDEN_ATTRIB_CB_VA: u64 = 0x1_0100_0000;
 const GOLDEN_ATTRIB_CB_SIZE: u32 = 0x98_2c00;
 
@@ -724,7 +729,7 @@ impl LiveEngine {
             && !self.pci.is_null()
             && !unsafe { nv_rs_live_pci_irq() }
             && self.irq_handle.is_null()
-            && matches!(self.arch_mode, EngineArchMode::VoltaGv100)
+            && (matches!(self.arch_mode, EngineArchMode::VoltaGv100) || self.arch_mode.is_pascal())
         {
             let (raw, r#gen) = lookup_cold_irq_handle(self.pci);
             if !raw.is_null()
@@ -748,7 +753,8 @@ impl LiveEngine {
             if !raw.is_null() && r#gen != 0 {
                 let err = if self.bound_irq_handle == raw && self.bound_irq_gen == r#gen {
                     0
-                } else if matches!(self.arch_mode, EngineArchMode::VoltaGv100)
+                } else if (matches!(self.arch_mode, EngineArchMode::VoltaGv100)
+                    || self.arch_mode.is_pascal())
                     && cfg!(not(nv_rs_edu_guest))
                 {
                     // on a GV100 the GA10x event code's callbacks wrap these and add RM events from the engines'
@@ -2375,10 +2381,9 @@ impl LiveEngine {
         let existing = self
             .tsg_gr_ctxs
             .iter()
-            .find(|slot| slot.active && slot.group_id == object.group)
-            .map(|slot| slot.vram);
-        let vram = match existing {
-            Some(vram) => vram,
+            .position(|slot| slot.active && slot.group_id == object.group);
+        let (pos, vram) = match existing {
+            Some(pos) => (pos, self.tsg_gr_ctxs.as_slice()[pos].vram),
             None => {
                 let reuse = self
                     .tsg_gr_ctxs
@@ -2398,23 +2403,43 @@ impl LiveEngine {
                     group_id: object.group,
                     vram,
                 };
-                match reuse {
-                    Some(pos) => self.tsg_gr_ctxs.as_mut_slice()[pos] = slot,
-                    None => {
-                        if self.tsg_gr_ctxs.push(slot).is_none() {
-                            return status::NO_MEMORY;
-                        }
+                let pos = match reuse {
+                    Some(pos) => {
+                        self.tsg_gr_ctxs.as_mut_slice()[pos] = slot;
+                        pos
                     }
-                }
-                vram
+                    None => match self.tsg_gr_ctxs.push(slot) {
+                        Some(pos) => pos,
+                        None => return status::NO_MEMORY,
+                    },
+                };
+                (pos, vram)
             }
         };
+        // FECS reaches the image through the channel's address space (`_nv027693rm`:
+        // WFI_PTR = VA | VIRTUAL): one 2 MiB window per slot below the video contexts.
+        if main_sz > PASCAL_GR_CTX_WINDOW || pos >= PASCAL_GR_CTX_SLOTS {
+            return status::NO_MEMORY;
+        }
+        let va = PASCAL_GR_CTX_VA + pos as u64 * PASCAL_GR_CTX_WINDOW;
         let pdb_lo = self.pramin_read32(instance + 0x200);
         let pdb_hi = self.pramin_read32(instance + 0x204);
-        if pdb_lo & 0x3 == 0 {
-            let pde3 = u64::from(pdb_lo & !0xfff) | (u64::from(pdb_hi & 0xff) << 32);
-            self.uvm_map_global_ctx_in_pde3(pde3);
+        if pdb_lo & 0x3 != 0 {
+            return status::NOT_SUPPORTED;
         }
+        let pde3 = u64::from(pdb_lo & !0xfff) | (u64::from(pdb_hi & 0xff) << 32);
+        self.uvm_map_global_ctx_in_pde3(pde3);
+        let mut offset = 0;
+        while offset < main_sz {
+            let Some(pte4k) = self.walk_or_alloc_v2_pte4k(pde3, va + offset) else {
+                return status::NO_MEMORY;
+            };
+            let index = ((va + offset) >> 12) & 0x1ff;
+            self.pramin_write64(pte4k + index * 8, (((vram + offset) >> 12) << 8) | 0x01);
+            offset += 0x1000;
+        }
+        self.flush_bus();
+        self.flush_tlb(pde3);
         let rl_bit = 1u32;
         let sched = self.rd32(SCHED_DISABLE_REG);
         self.wr32(SCHED_DISABLE_REG, sched | rl_bit);
@@ -2425,8 +2450,8 @@ impl LiveEngine {
             }
             unsafe { nv_rs_os_busy_us(1) };
         }
-        self.pramin_write32(instance + 0x210, (vram as u32) & !0xfff);
-        self.pramin_write32(instance + 0x214, ((vram >> 32) as u32) & 0xff);
+        self.pramin_write32(instance + 0x210, ((va as u32) & !0xfff) | 0x4);
+        self.pramin_write32(instance + 0x214, ((va >> 32) as u32) & 0xff);
         let ramfc_ac = self.pramin_read32(instance + 0xac);
         self.pramin_write32(instance + 0xac, ramfc_ac | 0x1_0000);
         self.flush_bus();
@@ -4986,6 +5011,11 @@ impl Engine for LiveEnginePool {
                 gp10x: false,
             },
         }
+    }
+
+    fn system_time_us(&mut self) -> u64 {
+        let time = crate::clock::LinuxClock.system_time();
+        u64::from(time.seconds) * 1_000_000 + u64::from(time.microseconds)
     }
 
     fn timestamp(&mut self, gpu: u32) -> [u32; 2] {

@@ -134,6 +134,11 @@ image digest), `egl_check.sh`, `egl_io.sh` (RM ioctl log through `ioctl_log.so`)
   egl_bench then crashes in libnvidia-eglcore (read at address 4). Remaining divergences:
   0x801707, NV0000 0x102 (CPU info), 0x20810107, 0x202/0x205 flags, compressed kind 0xdb
   (no comptags yet). Details in HANDOFF.
+- nvidia_rs `[G]` 2026-12-10: **renders**: renderer "NVIDIA P104-100/PCIe", fill 104.2 Gpix/s,
+  ALU 597 Giter/s, image b6edaa0f859d0383 (same digest as stock), without forcing the vendor
+  library. The missing pieces were the RM-owned GR context of a non-UVM channel (golden copy
+  mapped in the channel's space, WFI_PTR virtual), ZCULL bind, the semaphore surface bind, the
+  memory mapper object and real CPU/GPU time samples.
 
 ## PCIe link speed (2026-12-03): Gen1 is locked in the link capability
 

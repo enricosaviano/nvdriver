@@ -5458,7 +5458,6 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
             | CLASS_AMP_NVJPG
             | CLASS_HOPPER_NVJPG
             | CLASS_MEMORY_MULTICAST_FABRIC
-            | CLASS_SEMAPHORE_SURFACE
             | 0x70
             | 0x90e0
             | 0x90e1
@@ -5467,9 +5466,18 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
             | 0x90ec
             // GF100_ZBC_CLEAR: GpuResource only (`_nv003324rm` -> `_nv031525rm`).
             | 0x9096
+            // NV_MEMORY_MAPPER, in the GP104 class database `[O]`; EGL makes one under the
+            // subdevice and sends it no control.
+            | 0xfe
             | 0xc3e0
             | 0xc3e1
             | channel::CLASS_FAULT_BUFFER_MAXWELL => self.child(object, Kind::BinaryApi),
+            CLASS_SEMAPHORE_SURFACE => {
+                self.classes
+                    .channels
+                    .semaphore_forget(object.client, Some(object.handle));
+                self.child(object, Kind::BinaryApi)
+            }
             CLASS_CONFIDENTIAL_COMPUTE => self.child(object, Kind::ConfidentialCompute),
             vaspace::CLASS_VASPACE => self.va_space(object, params),
             CLASS_P2P => self.p2p_object(object, params),
@@ -5787,6 +5795,42 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
         let system = self.gpus.props;
         if method.id == CMD_CC_CAPABILITIES {
             return cc_capabilities(&system, params);
+        }
+        if matches!(
+            method.id,
+            crate::rmapi::ctrl_ext10::CMD_CLS_00DA_0002
+                | crate::rmapi::ctrl_ext10::CMD_CLS_00DA_0006
+        ) && self
+            .gpus
+            .facts_mut(entry.gpu_id)
+            .is_some_and(|facts| facts.is_gp104())
+        {
+            return self.classes.channels.semaphore_bind(
+                object.client,
+                object.handle,
+                params,
+                method.id == crate::rmapi::ctrl_ext10::CMD_CLS_00DA_0002,
+            );
+        }
+        // 0x20800406 source 1 (OSTIME) on GP104 `[O]` (`_nv058659rm`): `count` samples of
+        // `(os_get_system_time` microseconds, PTIMER nanoseconds `_nv059579rm`).
+        if method.id == CMD_TIMER_GET_GPU_CPU_TIME_CORRELATION_INFO
+            && params.len() >= 264
+            && params[0] == 1
+            && params[1] <= 16
+            && self
+                .gpus
+                .facts_mut(entry.gpu_id)
+                .is_some_and(|facts| facts.is_gp104())
+        {
+            for i in 0..usize::from(params[1]) {
+                let cpu = self.engine.system_time_us();
+                let [hi, lo] = self.engine.timestamp(entry.gpu_id);
+                let gpu = (u64::from(hi) << 32) | u64::from(lo);
+                params[8 + 16 * i..16 + 16 * i].copy_from_slice(&cpu.to_le_bytes());
+                params[16 + 16 * i..24 + 16 * i].copy_from_slice(&gpu.to_le_bytes());
+            }
+            return status::OK;
         }
         if matches!(
             entry.kind,

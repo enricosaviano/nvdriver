@@ -279,6 +279,11 @@ pub trait Engine {
     /// after the first-open spine).
     fn timestamp(&mut self, gpu: u32) -> [u32; 2];
 
+    /// `os_get_system_time`: wall-clock microseconds (seconds * 1e6 + microseconds).
+    fn system_time_us(&mut self) -> u64 {
+        0
+    }
+
     /// The dummy page of the zombie-subcontext workaround (`kfifoGetDummyPageMemDesc`,
     /// KernelFifo+0x470; one zeroed 4 KiB page of video memory made by KernelFifo
     /// PostLoad `_nv040427rm`): its physical address. Subcontext 0 of a channel in a
@@ -943,7 +948,12 @@ pub struct Table<A: RmAlloc = DefaultAlloc> {
     /// OBJSYS+0x180 `currentChannelUniqueId`: pre-incremented for every channel (`cid`)
     /// and every group (`tsgUniqueId`).
     pub unique: u32,
+    /// `(client, semaphore surface, channel)` bindings of NV_SEMAPHORE_SURFACE
+    /// (`0xda0002` / `0xda0006`); client 0 marks a free entry.
+    pub semaphore_binds: [(u32, u32, u32); SEMAPHORE_BINDS],
 }
+
+pub const SEMAPHORE_BINDS: usize = 64;
 
 impl<A: RmAlloc> Default for Table<A> {
     fn default() -> Self {
@@ -1041,6 +1051,63 @@ impl<A: RmAlloc> Table<A> {
             channels: Slab::new(),
             objects: Slab::new(),
             unique: 0,
+            semaphore_binds: [(0, 0, 0); SEMAPHORE_BINDS],
+        }
+    }
+
+    /// `0xda0002` BIND_CHANNEL / `0xda0006` UNBIND_CHANNEL (`_nv056208rm`, `_nv056215rm`):
+    /// `{hChannel, numNotifyIndices, notifyIndices[8]}`. The channel must exist (the
+    /// lookup's status), at most 8 indices (0x3b), a second bind of the same channel is
+    /// 0x19 and an unbind without a bind 0x31. The engines' notify indices only matter for
+    /// waiters, which are not kept here.
+    pub fn semaphore_bind(
+        &mut self,
+        client: u32,
+        surface: u32,
+        params: &[u8],
+        bind: bool,
+    ) -> NvStatus {
+        if params.len() < 40 {
+            return status::INVALID_ARGUMENT;
+        }
+        let channel = word(params, 0);
+        if !self
+            .channels
+            .iter()
+            .flatten()
+            .any(|ch| ch.client == client && ch.handle == channel)
+        {
+            return status::OBJECT_NOT_FOUND;
+        }
+        if word(params, 4) > 8 {
+            return NvStatus(0x3b);
+        }
+        let key = (client, surface, channel);
+        let found = self.semaphore_binds.iter().position(|entry| *entry == key);
+        match (bind, found) {
+            (true, Some(_)) => NvStatus(0x19),
+            (true, None) => match self.semaphore_binds.iter().position(|entry| entry.0 == 0) {
+                Some(free) => {
+                    self.semaphore_binds[free] = key;
+                    status::OK
+                }
+                None => status::NO_MEMORY,
+            },
+            (false, Some(index)) => {
+                self.semaphore_binds[index] = (0, 0, 0);
+                status::OK
+            }
+            (false, None) => NvStatus(0x31),
+        }
+    }
+
+    /// A new semaphore surface (or a freed client) starts without the bindings of an
+    /// earlier object with the same handle.
+    pub fn semaphore_forget(&mut self, client: u32, surface: Option<u32>) {
+        for entry in self.semaphore_binds.iter_mut() {
+            if entry.0 == client && surface.is_none_or(|handle| entry.1 == handle) {
+                *entry = (0, 0, 0);
+            }
         }
     }
 

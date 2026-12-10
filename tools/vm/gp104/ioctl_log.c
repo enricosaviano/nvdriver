@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <time.h>
 #include <unistd.h>
 
 typedef int (*ioctl_fn)(int, unsigned long, ...);
@@ -27,6 +28,12 @@ typedef struct {
     uint64_t pAllocParms;
     uint32_t paramsSize, status;
 } nv_rm_alloc_t;
+
+static uint64_t now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
+}
 
 static void dump(const uint8_t *p, uint32_t n) {
     if (!p) return;
@@ -50,7 +57,13 @@ int ioctl(int fd, unsigned long req, ...) {
         const char *dm = getenv("NV_IOCTL_DUMP");
         if (dm) dump_max = (uint32_t)strtoul(dm, NULL, 0);
     }
+    // stalls: "GAP ms" between two ioctls, "SLOW ms" inside one (over 500 ms)
+    static uint64_t last_end;
+    uint64_t t0 = now_ms();
+    if (last_end && t0 - last_end > 500) fprintf(out, "GAP %lu\n", (unsigned long)(t0 - last_end));
     int rc = real(fd, req, arg);
+    last_end = now_ms();
+    if (last_end - t0 > 500) fprintf(out, "SLOW %lu\n", (unsigned long)(last_end - t0));
     if (_IOC_TYPE(req) == 0 && _IOC_DIR(req) == _IOC_NONE && arg) {
         // nvidia-uvm: the command is the request number; parameter sizes are not encoded,
         // so dump the first 0x80 bytes (rmStatus is the last word of most structs).
