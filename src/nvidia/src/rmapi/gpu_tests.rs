@@ -11919,6 +11919,19 @@ fn gv11b_sm72_identity_and_ce_caps_match_xavier() {
     );
     assert_eq!(xavier_caps[0x80], 0x07);
     assert_eq!(u16::from_le_bytes([xavier_caps[4], xavier_caps[5]]), 0x03ec);
+
+    // Both PCEs on LCE3: the sole async CE gets both system-memory directions too.
+    let mut lce3 = xavier;
+    lce3[0] = 3;
+    lce3[1] = 3;
+    let lce3_ce = CeMapping::from_registers_for_arch(arch, &lce3).unwrap();
+    let mut lce3_caps = [0u8; 136];
+    assert_eq!(
+        ce_all_caps_for_arch(arch, 0, &lce3_ce, &mut lce3_caps),
+        status::OK
+    );
+    assert_eq!(lce3_caps[0x80] & 0x0c, 0x08);
+    assert_eq!(u16::from_le_bytes([lce3_caps[6], lce3_caps[7]]), 0x03ec);
 }
 
 #[test]

@@ -1262,6 +1262,20 @@ pub(crate) struct ExternalMemory {
     pub cpu_cached: bool,
 }
 
+/// [`nv_rs_core::rmapi::memory::Table::sysmem_gpu_map_cached`] on the node's memory table.
+///
+/// # Safety
+/// The caller holds `nv_rs_rmapi_node_lock`.
+#[cfg(not(nv_rs_edu_guest))]
+pub(crate) unsafe fn sysmem_gpu_map_cached(pages: u64) -> bool {
+    // SAFETY: the node lock is held (caller), so the node is not shared.
+    unsafe {
+        RMAPI_NODE_PTR
+            .as_mut()
+            .is_some_and(|node| node.classes.memory.sysmem_gpu_map_cached(pages))
+    }
+}
+
 /// Cross-node lookup of a `0x3e` sysmem, `0x40` video, or `0x71` OS-descriptor memory object
 /// for `/dev/nvidia-rs-uvm` and the UVM bridge.
 #[cfg(not(nv_rs_edu_guest))]

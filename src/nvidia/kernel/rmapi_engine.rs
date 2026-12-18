@@ -3742,8 +3742,10 @@ impl LiveEngine {
                 return Err(status::NOT_SUPPORTED);
             }
             // MMU v2 PDE bits 2:1 = aperture (0 invalid, 1 vidmem, 2/3 sysmem), bit 0 = IS_PTE.
+            // Only pointers into engine-owned tables are followed: VID_MEM, or SYS_MEM_COH on a
+            // zero-FB GPU (`local_pde`).
             match existing & 0x7 {
-                0x2 => Ok((((existing >> 8) << 12), None)),
+                e if self.is_local_pde(e) => Ok((((existing >> 8) << 12), None)),
                 0x0 if existing == 0 => {
                     if created_links.len() >= NO_CREATED_LINK as usize {
                         return Err(status::NO_MEMORY);
@@ -4380,7 +4382,7 @@ impl LiveEngine {
                 return Err(status::INVALID_STATE);
             }
             match existing & 0x7 {
-                0x2 => Ok(Some((existing >> 8) << 12)),
+                e if self.is_local_pde(e) => Ok(Some((existing >> 8) << 12)),
                 0x0 if existing == 0 => Ok(None),
                 _ => Err(status::NOT_SUPPORTED),
             }
@@ -15896,6 +15898,45 @@ mod tests {
         assert!(eng.gv11b_bar2.is_none());
         assert_eq!(mock.with(|m| m.bar2_block), 0xbad0_0100);
         mock.with(|m| m.bar2_block = 0xe087_9c24);
+        eng.zero_fb = None;
+        eng.clear_and_free();
+    }
+
+    #[test]
+    fn gv11b_walkers_follow_the_sysmem_directory_pointers_they_create() {
+        let mock = MockPraminGuard::install();
+        // Above the 16 MiB page-table headroom `pt_floor` keeps for instance blocks.
+        const BYTES: u64 = 0x200_0000;
+        let mut carveout = std::vec![0u64; (BYTES / 8) as usize];
+        let iova = 0x1_c000_0000;
+        let mut eng = LiveEngine::new();
+        eng.active = true;
+        eng.pci = mock.pci();
+        eng.arch_mode = EngineArchMode::VoltaGv100;
+        eng.zero_fb = Some(ZeroFbCarveout {
+            kva: carveout.as_mut_ptr().cast(),
+            iova,
+            bytes: BYTES,
+        });
+        eng.vram_floor = iova;
+        eng.vram_cursor = iova + BYTES;
+        let pde3 = eng.gv11b_bar2_table().unwrap();
+
+        let mut created = AutoKernelVec::<CreatedPtLink>::new();
+        let first = eng.walk_or_alloc_v2_pte4k_checked(pde3, 0x1000, &mut created.0).unwrap();
+        let built = created.0.len();
+        assert!(built > 0);
+        // Every directory pointer written is SYS_MEM_COH | VOL (0xc).
+        let top = eng.pramin_read64_checked(pde3).unwrap();
+        assert_eq!(top & 0xf, 0xc);
+        // A second page under the same directories reuses them instead of failing.
+        let second = eng.walk_or_alloc_v2_pte4k_checked(pde3, 0x2000, &mut created.0).unwrap();
+        assert_eq!(second, first);
+        assert_eq!(created.0.len(), built);
+        // The lookup walker finds the same leaf table.
+        let (_, leaf) = eng.walk_v2_pte4k_with_slot_checked(pde3, 0x2000).unwrap().unwrap();
+        assert_eq!(leaf, first);
+        created.0.clear();
         eng.zero_fb = None;
         eng.clear_and_free();
     }

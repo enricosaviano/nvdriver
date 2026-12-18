@@ -3543,10 +3543,16 @@ impl Backend for KernelUvmBackend {
             Ok(attrs) => attrs,
             Err(st) => return Ok(st),
         };
-        // See `Engine::sysmem_cache_coherent`: pages the CPU caches or maps bypass the GPU L2.
+        // See `Engine::sysmem_cache_coherent`: pages the CPU caches or maps bypass the GPU L2;
+        // a cached mapping of other pages is recorded, so a later CPU map of them is refused.
+        // SAFETY: the UVM ioctl holds `nv_rs_rmapi_node_lock` (see `lookup_memory` above).
         if !is_video
-            && (backing.cpu_cached || !backing.gpu_cacheable)
-            && !unsafe { rmapi_node::gpu_sysmem_cache_coherent(tree.gpu_id) } {
+            && cached
+            && !unsafe { rmapi_node::gpu_sysmem_cache_coherent(tree.gpu_id) }
+            && (backing.cpu_cached
+                || !backing.gpu_cacheable
+                || !unsafe { rmapi_node::sysmem_gpu_map_cached(token_or_vram) })
+        {
             cached = false;
         }
         if is_peer_vram {

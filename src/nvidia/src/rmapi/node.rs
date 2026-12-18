@@ -1609,19 +1609,16 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
             return status::INSUFFICIENT_RESOURCES;
         }
         // See `Engine::sysmem_cache_coherent`: on a zero-FB GPU the L2 does not see CPU stores,
-        // so pages the CPU maps (pushbuffers, GPFIFOs, notifiers) stop being GPU-cacheable and
-        // every later GPU mapping of them, RM or UVM, is volatile.
-        if matches!(object.backing, Backing::System { .. })
-            && self
-                .gpus
-                .facts(object.gpu)
-                .is_some_and(|gpu| gpu.is_zero_fb())
-            && let Some(memory::Object {
-                backing: Backing::System { gpu_cacheable, .. },
-                ..
-            }) = self.classes.memory.find_mut(client, handle)
+        // so pages the CPU maps (pushbuffers, GPFIFOs, notifiers) are never GPU-cached.
+        if let Backing::System { pages, .. } = object.backing
+            && let Err(status) = crate::rmapi::gpu::sysmem_cpu_map(
+                &self.gpus,
+                &mut self.classes.memory,
+                object.gpu,
+                pages,
+            )
         {
-            *gpu_cacheable = false;
+            return status;
         }
         match object.backing {
             Backing::System { pages, .. } => {
@@ -2855,11 +2852,14 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
                         // shared pages and a GPU's RUSD buffer (written by GSP-RM) map read-only
                         read_only || shared || self.classes.rusd.is_buffer(plan.mem.gpu, pages),
                         // Without CPU/GPU-L2 coherence pages the CPU caches (NV_MEMORY_CACHED
-                        // = 0) or maps (`gpu_cacheable` cleared by `map_memory`) bypass the GPU
-                        // L2 whatever the map flags ask; unmapped "device" memory stays cached.
+                        // = 0) or maps (`Table::sysmem_cpu_map`) bypass the GPU L2 whatever the
+                        // map flags ask; "device" memory no CPU maps stays cached, recorded so
+                        // a later CPU map of it is refused.
                         volatile
-                            || ((cache == 0 || !gpu_cacheable)
-                                && !engine.sysmem_cache_coherent(plan.gpu)),
+                            || (!engine.sysmem_cache_coherent(plan.gpu)
+                                && (cache == 0
+                                    || !gpu_cacheable
+                                    || !self.classes.memory.sysmem_gpu_map_cached(pages))),
                         plan.dma_sparse,
                     )
                 } else {
@@ -4087,6 +4087,23 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
             };
             let _ = self.server.free(caller, root, alloc.new, &mut bound);
             return status::INSUFFICIENT_RESOURCES;
+        }
+        // The legacy allocation maps the new pages for the caller right away.
+        if let Err(status) = crate::rmapi::gpu::sysmem_cpu_map(
+            &self.gpus,
+            &mut self.classes.memory,
+            object.gpu,
+            pages,
+        ) {
+            let mut bound = Bound {
+                classes: &mut self.classes,
+                gpus: &mut self.gpus,
+                os,
+                engine,
+                nested: &mut [],
+            };
+            let _ = self.server.free(caller, root, alloc.new, &mut bound);
+            return status;
         }
         if caller.is_kernel() {
             let address = match os.kernel_map_va(object.gpu, pages, 0, size) {
