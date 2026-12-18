@@ -2569,6 +2569,16 @@ impl LiveEngine {
         pci_read32_checked(self.pci, offset)
     }
 
+    /// A completed read whose value is not a PRI error word (`gv11b_acr::is_pri_error`): only
+    /// such a value may confirm a hardware state or be written back later.
+    fn pci_read32_valid(&self, offset: u64) -> Result<u32, NvStatus> {
+        let v = self.pci_read32_checked(offset)?;
+        if nv_rs_core::gpu::gv11b_acr::is_pri_error(v) {
+            return Err(status::INVALID_STATE);
+        }
+        Ok(v)
+    }
+
     fn pci_write32_checked(&self, offset: u64, value: u32) -> Result<(), NvStatus> {
         pci_write32_checked(self.pci, offset, value)
     }
@@ -7868,12 +7878,7 @@ impl LiveEngine {
         if self.zero_fb.is_some() {
             // Only a valid read (not a failed access, not a PRI error) counts: a failed read
             // must not pass for "preempt no longer pending".
-            let read_preempt = |engine: &Self| {
-                engine
-                    .pci_read32_checked(TSG_PREEMPT_REG)
-                    .ok()
-                    .filter(|&v| !nv_rs_core::gpu::gv11b_acr::is_pri_error(v))
-            };
+            let read_preempt = |engine: &Self| engine.pci_read32_valid(TSG_PREEMPT_REG).ok();
             if let Some(preempt) = read_preempt(self).filter(|v| v & (1 << 20) != 0) {
                 let reset = nv_rs_core::gpu::gv11b_fifo::reset_lces_holding_tsg(
                     self,
@@ -8280,6 +8285,7 @@ impl LiveEngine {
         self.pt_quiescence_unconfirmed()
             || self.has_pascal_userd_bar1()
             || self.has_bar1_pinned_vram()
+            || self.gv11b_bar2.is_some()
     }
 
     #[cfg(not(nv_rs_edu_guest))]
@@ -8287,6 +8293,7 @@ impl LiveEngine {
         if !self.pt_quiescence_unconfirmed()
             && !self.has_pascal_userd_bar1()
             && !self.has_bar1_pinned_vram()
+            && self.gv11b_bar2.is_none()
         {
             return true;
         }
@@ -8673,10 +8680,12 @@ impl LiveEngine {
         self.rm_default_pdb = 0;
         self.last_map_unconfirmed = false;
         self.last_map_touched_ptes = false;
+        // Before the identity check: a BAR2 binding not yet restored keeps the slot (and its
+        // GPU id) owned until a retry restores it through this GPU's lease.
+        let bar2_clean = self.gv11b_bar2_unbind().is_ok();
         if !self.runtime_bar1_reserved && !self.has_retirement_work() {
             self.gpu_id = 0;
         }
-        let bar2_clean = self.gv11b_bar2_unbind().is_ok();
         self.pci = core::ptr::null_mut();
         // The carveout is the caller's and is freed once the GPU is stopped.
         self.zero_fb = None;
@@ -9990,7 +9999,7 @@ impl LiveEngine {
         self.flush_bus_checked()?;
         let block = nv_rs_core::mmu::bar2::encode_gv11b_sysmem_bind(inst)
             .map_err(|_| status::INVALID_STATE)?;
-        let prev_block = self.pci_read32_checked(BAR2_BLOCK_REG)?;
+        let prev_block = self.pci_read32_valid(BAR2_BLOCK_REG)?;
         // Recorded before the write, so every later failure (and teardown) can restore it.
         self.gv11b_bar2 = Some(Gv11bBar2 { prev_block });
         let bound = self
@@ -10009,7 +10018,7 @@ impl LiveEngine {
     fn gv11b_bar2_wait_bind(&mut self) -> Result<(), NvStatus> {
         use nv_rs_core::mmu::bar2_setup::{BAR2_BIND_BUSY, BIND_STATUS};
         for _ in 0..1000 {
-            if self.pci_read32_checked(u64::from(BIND_STATUS))? & BAR2_BIND_BUSY == 0 {
+            if self.pci_read32_valid(u64::from(BIND_STATUS))? & BAR2_BIND_BUSY == 0 {
                 return Ok(());
             }
             // SAFETY: busy-wait helper with no preconditions beyond a valid duration.
@@ -14895,6 +14904,7 @@ mod tests {
         bar2_block: u32,
         bar2_unbind_stalled: bool,
         bar2_bind_status: u32,
+        fail_bar2_block_write: bool,
         reject_sysmem_flush_restore: bool,
         fail_bar1_read: bool,
         fail_bar1_write: bool,
@@ -14964,6 +14974,7 @@ mod tests {
                 bar2_block: 0,
                 bar2_unbind_stalled: false,
                 bar2_bind_status: 0,
+                fail_bar2_block_write: false,
                 reject_sysmem_flush_restore: false,
                 fail_bar1_read: false,
                 fail_bar1_write: false,
@@ -15210,6 +15221,9 @@ mod tests {
                     return Err(status::INVALID_STATE);
                 }
                 self.bar1_block = val;
+            }
+            if offset == 0x1714 && self.fail_bar2_block_write {
+                return Err(status::INVALID_STATE);
             }
             if offset == 0x1714 && !self.bar2_unbind_stalled {
                 self.bar2_block = val;
@@ -15866,8 +15880,47 @@ mod tests {
         assert_eq!(eng.gv11b_bar2_bind(), Err(status::TIMEOUT));
         assert_eq!(mock.with(|m| m.bar2_block), 0xe087_9c24);
         assert!(eng.gv11b_bar2.is_none());
+
+        // A PRI error word is no completion: BUSY bits clear, still a failed bind.
+        eng.vram_cursor = iova + BYTES;
+        mock.with(|m| m.bar2_bind_status = 0xbad0_0000);
+        assert_eq!(eng.gv11b_bar2_bind(), Err(status::INVALID_STATE));
+        assert_eq!(mock.with(|m| m.bar2_block), 0xe087_9c24);
+        assert!(eng.gv11b_bar2.is_none());
         mock.with(|m| m.bar2_bind_status = 0);
+
+        // A PRI error word as the probe's binding is never saved for restoration.
+        eng.vram_cursor = iova + BYTES;
+        mock.with(|m| m.bar2_block = 0xbad0_0100);
+        assert_eq!(eng.gv11b_bar2_bind(), Err(status::INVALID_STATE));
+        assert!(eng.gv11b_bar2.is_none());
+        assert_eq!(mock.with(|m| m.bar2_block), 0xbad0_0100);
+        mock.with(|m| m.bar2_block = 0xe087_9c24);
         eng.zero_fb = None;
+        eng.clear_and_free();
+    }
+
+    #[test]
+    fn gv11b_unrestored_bar2_binding_keeps_the_slot_owned() {
+        let mock = MockPraminGuard::install();
+        let mut eng = LiveEngine::new();
+        eng.pci = mock.pci();
+        eng.gpu_id = 7;
+        eng.arch_mode = EngineArchMode::VoltaGv100;
+        eng.gv11b_bar2 = Some(Gv11bBar2 { prev_block: 0xe087_9c24 });
+        mock.with(|m| m.fail_bar2_block_write = true);
+        assert!(!eng.deactivate());
+        assert!(eng.has_retirement_work());
+        assert_eq!(eng.gpu_id, 7);
+        assert!(!eng.available());
+
+        // The retry restores the binding through the GPU's lease and frees the slot.
+        mock.with(|m| m.fail_bar2_block_write = false);
+        assert!(eng.retry_retirement(mock.pci()));
+        assert_eq!(mock.with(|m| m.bar2_block), 0xe087_9c24);
+        assert!(eng.gv11b_bar2.is_none());
+        assert_eq!(eng.gpu_id, 0);
+        assert!(eng.available());
         eng.clear_and_free();
     }
 
