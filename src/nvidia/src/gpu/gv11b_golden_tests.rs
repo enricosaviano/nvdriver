@@ -550,6 +550,89 @@ fn fe_busy_bundle_timeout_restores_pipe_mode_and_go_idle() {
 }
 
 #[test]
+fn veid_bundle_stops_at_the_first_failed_fe_idle_wait() {
+    // FE goes busy from the first VEID write of the non-GO_IDLE veid entry (0x44).
+    struct VeidStuck(Mock);
+    impl Io for VeidStuck {
+        fn read32(&mut self, reg: u32) -> u32 {
+            self.0.read32(reg)
+        }
+        fn write32(&mut self, reg: u32, v: u32) {
+            if reg == 0x0040_0200 && v & 0xffff == 0x44 {
+                self.0.gr_status = 0x4;
+            }
+            self.0.write32(reg, v);
+        }
+        fn delay_us(&mut self, us: u32) {
+            self.0.delay_us(us);
+        }
+    }
+    let cfg = config();
+    let mut s = VeidStuck(Mock::gv11b_1gpc_4tpc());
+    let l = Lists::new();
+    let out = create_golden(
+        &mut s,
+        INST,
+        Aperture::SystemCoherent,
+        &l.view(),
+        &cfg,
+        &VA,
+        |_| NvStatus::OK,
+    );
+    assert_eq!((out.step, out.status), (5, TIMEOUT));
+    // Only VEID 0 was written, one 3 s wait budget was spent, pipe mode and go-idle restored.
+    let veid_writes =
+        s.0.writes
+            .iter()
+            .filter(|w| w.0 == 0x0040_0200 && w.1 & 0xffff == 0x44);
+    assert_eq!(veid_writes.count(), 1);
+    assert!(s.0.delays >= 3_000_000 && s.0.delays < 3_000_200);
+    let n = s.0.writes.len();
+    assert_eq!(
+        &s.0.writes[n - 2..],
+        &[(0x0040_0208, 0), (0x0040_4154, 0x1800)]
+    );
+}
+
+#[test]
+fn rejected_ctx_load_write_fails_step_3() {
+    struct Reject(Mock);
+    impl Io for Reject {
+        fn read32(&mut self, reg: u32) -> u32 {
+            self.0.read32(reg)
+        }
+        fn write32(&mut self, reg: u32, v: u32) {
+            self.0.write32(reg, v);
+        }
+        fn delay_us(&mut self, us: u32) {
+            self.0.delay_us(us);
+        }
+        fn write32_checked(&mut self, reg: u32, v: u32) -> Result<(), NvStatus> {
+            if reg == 0x0041_9000 {
+                return Err(GENERIC);
+            }
+            self.0.write32(reg, v);
+            Ok(())
+        }
+    }
+    let cfg = config();
+    let mut s = Reject(Mock::gv11b_1gpc_4tpc());
+    let l = Lists::new();
+    let out = create_golden(
+        &mut s,
+        INST,
+        Aperture::SystemCoherent,
+        &l.view(),
+        &cfg,
+        &VA,
+        |_| NvStatus::OK,
+    );
+    assert_eq!((out.step, out.status), (3, GENERIC));
+    // Nothing after the rejected entry: the second ctx entry is not written.
+    assert!(!s.0.writes.contains(&(0x0050_4728, 0x10)));
+}
+
+#[test]
 fn fe_pwr_mode_timeout_is_step_1() {
     struct Stuck(Mock);
     impl Io for Stuck {

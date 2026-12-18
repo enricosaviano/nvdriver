@@ -4299,7 +4299,7 @@ fn dispatch_fb_info<A: RmAlloc>(
         Ok((used, heap_stats)) => {
             let bar1_stats = os.bar1_aperture_stats(gpu_id);
             if method_id == CMD_FB_INFO_V1 {
-                fb_info_v1_with_stats(
+                let st = fb_info_v1_with_stats(
                     bars,
                     fb_topology_for_gpu(gpu, gpu.fb_geo),
                     Some(gpu.props.cache_only_mode),
@@ -4310,7 +4310,13 @@ fn dispatch_fb_info<A: RmAlloc>(
                     bar1_stats,
                     params,
                     nested,
-                )
+                );
+                // Same zero-FB values as the v2 reply; the v1 count was validated above.
+                if st == status::OK && gpu.is_zero_fb() {
+                    let count = get(params, 0) as usize;
+                    fb_info_zero_fb_pairs(nested, 0, count);
+                }
+                st
             } else {
                 fb_info_v2_for_gpu_with_explicit_heap_and_stats(
                     gpu,
@@ -4447,9 +4453,15 @@ fn fb_info_v2_for_gpu_with_explicit_heap_and_stats(
 /// `IS_ZERO_FB` 1 and `FB_IS_BROKEN` 0. Entries are `{index, data}` pairs after the count.
 pub(crate) fn fb_info_v2_zero_fb(params: &mut [u8]) {
     let count = crate::le::u32(params, 0) as usize;
+    fb_info_zero_fb_pairs(params, 4, count);
+}
+
+/// The zero-FB overrides on `count` `{index, data}` pairs starting at byte `base` of `list`:
+/// the v2 reply holds them after its count word, the v1 nested list from byte 0.
+fn fb_info_zero_fb_pairs(list: &mut [u8], base: usize, count: usize) {
     for i in 0..count.min(FB_INFO_MAX_LIST_SIZE) {
-        let at = 4 + i * 8;
-        let Some(index) = crate::le::get::u32(params, at) else {
+        let at = base + i * 8;
+        let Some(index) = crate::le::get::u32(list, at) else {
             break;
         };
         let data = match index {
@@ -4459,7 +4471,7 @@ pub(crate) fn fb_info_v2_zero_fb(params: &mut [u8]) {
             0x36 => 1,
             _ => continue,
         };
-        crate::le::set::u32(params, at + 4, data);
+        crate::le::set::u32(list, at + 4, data);
     }
 }
 

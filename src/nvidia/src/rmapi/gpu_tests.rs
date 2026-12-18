@@ -286,6 +286,59 @@ fn vulkan_framebuffer_list_reports_the_per_gpu_cache_only_mode() {
 }
 
 #[test]
+fn zero_fb_gpu_fb_info_v1_matches_v2() {
+    let mut gpu = Gp100Subdevice::with_chip(0x15b0_00a2, 0x15b0_10de);
+    gpu.facts().bars = Some(PciBars {
+        bar0: 0,
+        bar0_size: 16 << 20,
+        bar1: 0,
+        bar1_size: 0,
+        bar2: 0,
+        bar2_size: 0,
+    });
+    let call = Call {
+        caller: gpu.who,
+        escape: escape::RM_CONTROL,
+        control_node: true,
+    };
+    // RAM_SIZE, TOTAL_RAM_SIZE, HEAP_SIZE, HEAP_FREE, USABLE_RAM_SIZE, IS_ZERO_FB.
+    let indices = [0x07u32, 0x08, 0x09, 0x16, 0x20, 0x36];
+    let mut inline = [0u8; 1028];
+    inline[..4].copy_from_slice(&(indices.len() as u32).to_le_bytes());
+    for (entry, index) in inline[4..].as_chunks_mut::<8>().0.iter_mut().zip(indices) {
+        entry[..4].copy_from_slice(&index.to_le_bytes());
+        entry[4..].fill(0xa5);
+    }
+    let mut nested = inline[4..4 + indices.len() * 8].to_vec();
+    let mut top = [0; 16];
+    top[..4].copy_from_slice(&inline[..4]);
+    top[8..].copy_from_slice(&0x2000u64.to_le_bytes());
+    for (cmd, params, extra) in [
+        (CMD_FB_INFO_V1, &mut top[..], &mut nested[..]),
+        (CMD_FB_INFO_V2, &mut inline[..], &mut [][..]),
+    ] {
+        assert_eq!(
+            capability_control(
+                &mut gpu.node,
+                &mut super::channel::NoEngine,
+                &call,
+                [gpu.client, gpu.subdevice],
+                cmd,
+                params,
+                extra,
+            ),
+            status::OK.0,
+            "control {cmd:#x}"
+        );
+    }
+    assert_eq!(nested, inline[4..4 + nested.len()]);
+    let values: std::vec::Vec<u32> = (0..indices.len())
+        .map(|i| word(&nested, i * 8 + 4))
+        .collect();
+    assert_eq!(values, [0, 0, 0, 0, 0, 1]);
+}
+
+#[test]
 fn vulkan_bus_capability_list_uses_the_gpu_va_width_in_both_layouts() {
     let mut node = Box::new(Node::new());
     node.gpus.add(v100(0)).unwrap();

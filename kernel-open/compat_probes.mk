@@ -20,9 +20,10 @@ endif
 ifeq ($(shell grep -qw 'dma_resv_wait_timeout' $(srctree)/include/linux/dma-resv.h 2>/dev/null && echo y),y)
 ccflags-y += -DNV_RS_HAVE_DMA_RESV_WAIT_TIMEOUT
 endif
-# The DRM driver needs the atomic helper hooks that take struct drm_atomic_state (5.13); on older
-# kernels (the 5.10 Jetson kernels, whose display is the Tegra one) it is not built.
-NV_RS_DRM_ATOMIC_STATE_HOOKS := $(if $(wildcard $(srctree)/include/drm/drm_gem_atomic_helper.h),$(shell grep -A1 'atomic_check.*struct drm_plane \*plane,' $(srctree)/include/drm/drm_modeset_helper_vtables.h 2>/dev/null | grep -q 'drm_atomic_state' && echo y))
+# The DRM driver needs the atomic helper hooks that take the atomic state container (5.13:
+# struct drm_atomic_state, renamed struct drm_atomic_commit later, see NV_RS_HAVE_DRM_ATOMIC_COMMIT);
+# on older kernels (the 5.10 Jetson kernels, whose display is the Tegra one) it is not built.
+NV_RS_DRM_ATOMIC_STATE_HOOKS := $(if $(wildcard $(srctree)/include/drm/drm_gem_atomic_helper.h),$(shell grep -A1 'atomic_check.*struct drm_plane \*plane,' $(srctree)/include/drm/drm_modeset_helper_vtables.h 2>/dev/null | grep -Eq 'drm_atomic_(state|commit)' && echo y))
 
 NV_RS_TIMER_H := $(srctree)/include/linux/timer.h
 ifeq ($(shell grep -q 'timer_delete_sync' $(NV_RS_TIMER_H) 2>/dev/null && echo y),y)

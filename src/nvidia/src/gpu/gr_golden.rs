@@ -106,6 +106,12 @@ pub trait Io {
     fn read32(&mut self, offset: u32) -> u32;
     fn write32(&mut self, offset: u32, value: u32);
     fn delay_us(&mut self, microseconds: u32);
+    /// A write whose rejection (an unaligned or out-of-range offset) the caller must see.
+    /// Implementations that cannot reject a write keep this default.
+    fn write32_checked(&mut self, offset: u32, value: u32) -> Result<(), NvStatus> {
+        self.write32(offset, value);
+        Ok(())
+    }
 }
 
 /// Instance-block target field (bits 29:28) of the FECS operand; same
