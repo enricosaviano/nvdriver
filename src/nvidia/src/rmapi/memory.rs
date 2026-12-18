@@ -2117,7 +2117,7 @@ pub type OsToken = u64;
 
 /// [`Table::sysmem_cpu_map`]: the CPU maps the pages.
 const SYSMEM_CPU_VISIBLE: u8 = 1;
-/// [`Table::sysmem_gpu_map_cached`]: a GPU mapping may cache the pages in the GPU L2.
+/// [`Table::sysmem_gpu_cached_installed`]: a GPU mapping may cache the pages in the GPU L2.
 const SYSMEM_GPU_CACHED: u8 = 2;
 
 /// The ioctl's pin result for one OS descriptor allocation.
@@ -6651,6 +6651,7 @@ impl<A: RmAlloc> Table<A> {
             self.dma_refs[slot] = 0;
         }
         self.video_cache_on_remove(removed.gpu, removed.backing);
+        self.sysmem_l2_on_unlink(removed.gpu, removed.backing);
         self.unlink_virt_object_slot(slot, &removed);
         if let Backing::Virtual {
             space,
@@ -6683,6 +6684,17 @@ impl<A: RmAlloc> Table<A> {
     }
     fn sysmem_l2_slot(&self, pages: OsToken) -> Option<usize> {
         self.sysmem_l2.iter().position(|&(token, _)| token == pages)
+    }
+
+    /// An object left the table: once no handle or export pin references its system pages any
+    /// more, their GPU L2 state goes too.
+    fn sysmem_l2_on_unlink(&mut self, gpu: u32, backing: Backing) {
+        if let Backing::System { pages, .. } = backing
+            && !self.sysmem_l2.is_empty()
+            && !self.has_backing_ref(gpu, backing)
+        {
+            self.sysmem_l2_forget(pages);
+        }
     }
 
     fn sysmem_l2_forget(&mut self, pages: OsToken) {
@@ -6730,11 +6742,18 @@ impl<A: RmAlloc> Table<A> {
     }
 
     /// Whether a GPU mapping of `pages` that the caller would make GPU-cacheable may be, on a
-    /// GPU whose L2 does not see CPU stores: not when the CPU maps the pages, and not when the
-    /// cached mapping cannot be recorded (it is then made volatile, never left untracked).
-    pub fn sysmem_gpu_map_cached(&mut self, pages: OsToken) -> bool {
-        self.sysmem_l2_state(pages) & SYSMEM_CPU_VISIBLE == 0
-            && self.sysmem_l2_add(pages, SYSMEM_GPU_CACHED)
+    /// GPU whose L2 does not see CPU stores: not when the CPU maps the pages, and not when no
+    /// room is left to record it (it is then made volatile, never left untracked). Records
+    /// nothing: the caller calls [`Self::sysmem_gpu_cached_installed`] once a cached PTE may
+    /// exist, so a mapping that failed before writing one leaves no state behind.
+    pub fn sysmem_gpu_cache_allowed(&mut self, pages: OsToken) -> bool {
+        self.sysmem_l2_state(pages) & SYSMEM_CPU_VISIBLE == 0 && self.sysmem_l2_reserve()
+    }
+
+    /// A GPU mapping admitted by [`Self::sysmem_gpu_cache_allowed`] may now hold cached PTEs:
+    /// a later CPU mapping of `pages` is refused. The admission reserved the room.
+    pub fn sysmem_gpu_cached_installed(&mut self, pages: OsToken) {
+        let _ = self.sysmem_l2_add(pages, SYSMEM_GPU_CACHED);
     }
 
     /// Returns `true` if any remaining live memory handle or FD export slot still references
@@ -6976,6 +6995,7 @@ impl<A: RmAlloc> Table<A> {
             self.backing_index.remove(k0, k1, slot);
             self.backing_objects_live = self.backing_objects_live.saturating_sub(1);
         }
+        self.sysmem_l2_on_unlink(obj.gpu, obj.backing);
         Some(obj)
     }
     fn sum_extents_bytes(extents: &[Extent]) -> u64 {
@@ -7855,7 +7875,7 @@ mod tests {
     }
 
     #[test]
-    fn sysmem_gpu_l2_state_is_shared_per_token_and_reset_by_new_pages() {
+    fn sysmem_gpu_l2_state_is_shared_per_token_and_dropped_with_the_pages() {
         let object = |handle, pages| Object {
             client: 1,
             handle,
@@ -7882,20 +7902,24 @@ mod tests {
 
         // CPU-mapped pages are never GPU-cached afterwards.
         assert_eq!(table.sysmem_cpu_map(0x41), Ok(()));
-        assert!(!table.sysmem_gpu_map_cached(0x41));
-        // GPU-cached pages refuse a later CPU mapping.
-        assert!(table.sysmem_gpu_map_cached(0x42));
+        assert!(!table.sysmem_gpu_cache_allowed(0x41));
+        // An admitted map that failed before writing a PTE records nothing.
+        assert!(table.sysmem_gpu_cache_allowed(0x42));
+        assert_eq!(table.sysmem_l2.len(), 1);
+        // Once a cached PTE may exist, a later CPU mapping is refused.
+        table.sysmem_gpu_cached_installed(0x42);
         assert_eq!(table.sysmem_cpu_map(0x42), Err(status::INVALID_STATE));
 
-        // Freeing one of two handles keeps the state; new pages under a reused token reset it.
+        // Freeing one of two handles keeps the state; freeing the last one drops it.
         let _ = table.remove(1, 10);
-        assert!(!table.sysmem_gpu_map_cached(0x41));
+        assert!(!table.sysmem_gpu_cache_allowed(0x41));
         let _ = table.remove(1, 11);
         let _ = table.remove(1, 20);
+        assert!(table.sysmem_l2.is_empty());
         table.insert(object(30, 0x42)).unwrap();
         assert_eq!(table.sysmem_cpu_map(0x42), Ok(()));
         table.insert(object(31, 0x41)).unwrap();
-        assert!(table.sysmem_gpu_map_cached(0x41));
+        assert!(table.sysmem_gpu_cache_allowed(0x41));
     }
 
     #[test]

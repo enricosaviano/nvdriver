@@ -3544,17 +3544,20 @@ impl Backend for KernelUvmBackend {
             Err(st) => return Ok(st),
         };
         // See `Engine::sysmem_cache_coherent`: pages the CPU caches or maps bypass the GPU L2;
-        // a cached mapping of other pages is recorded, so a later CPU map of them is refused.
-        // SAFETY: the UVM ioctl holds `nv_rs_rmapi_node_lock` (see `lookup_memory` above).
-        if !is_video
+        // a cached mapping of other pages is recorded once a cached PTE may exist (below), so
+        // a later CPU map of them is refused.
+        let l2_tracked = !is_video
             && cached
-            && !unsafe { rmapi_node::gpu_sysmem_cache_coherent(tree.gpu_id) }
+            && !unsafe { rmapi_node::gpu_sysmem_cache_coherent(tree.gpu_id) };
+        // SAFETY: the UVM ioctl holds `nv_rs_rmapi_node_lock` (see `lookup_memory` above).
+        if l2_tracked
             && (backing.cpu_cached
                 || !backing.gpu_cacheable
-                || !unsafe { rmapi_node::sysmem_gpu_map_cached(token_or_vram) })
+                || !unsafe { rmapi_node::sysmem_gpu_cache_allowed(token_or_vram) })
         {
             cached = false;
         }
+        let l2_cached = l2_tracked && cached;
         if is_peer_vram {
             // Peer VRAM (`NV_MMU_VER2_PTE_APERTURE_PEER_MEMORY`): always uncached in local L2 (`VOL=1`),
             // even if the caller passes `caching_type=2` (`ForceCached`).
@@ -3735,9 +3738,15 @@ impl Backend for KernelUvmBackend {
             cached,
             kind,
         );
+        // Cached PTEs stay after a completed map, or after a rollback (failed map or failed TLB
+        // flush) whose unmap or invalidation was not confirmed (`tlb_rollback_pending`).
         match result {
             Ok(()) => {
                 let st = finish_or_rollback_external_map(tree, base, length, None);
+                if l2_cached && (st == status::OK || tree.tlb_rollback_pending) {
+                    // SAFETY: as above, the node lock is held.
+                    unsafe { rmapi_node::sysmem_gpu_cached_installed(token_or_vram) };
+                }
                 if st != status::OK {
                     self.diagnostic = ExternalMapDiagnostic {
                         stage: c"tlb-flush".as_ptr(),
@@ -3755,6 +3764,10 @@ impl Backend for KernelUvmBackend {
                     failure.mapped_bytes,
                     Some(failure.status),
                 );
+                if l2_cached && failure.mapped_bytes != 0 && tree.tlb_rollback_pending {
+                    // SAFETY: as above, the node lock is held.
+                    unsafe { rmapi_node::sysmem_gpu_cached_installed(token_or_vram) };
+                }
                 self.diagnostic = ExternalMapDiagnostic {
                     stage: failure.stage.as_ptr(),
                     gpu_minor: unsafe { rmapi_node::lookup_gpu_by_uuid(&attributes.gpu_uuid) }

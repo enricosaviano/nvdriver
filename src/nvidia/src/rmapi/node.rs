@@ -2841,7 +2841,16 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
                     pte_kind,
                     plan.virt_kind,
                 ) {
-                    engine.map_space_sysmem_with_flags(
+                    // Without CPU/GPU-L2 coherence pages the CPU caches (NV_MEMORY_CACHED = 0)
+                    // or maps (`Table::sysmem_cpu_map`) bypass the GPU L2 whatever the map
+                    // flags ask; "device" memory no CPU maps stays cached, and is recorded
+                    // once a cached PTE may exist so a later CPU map of it is refused.
+                    let l2_tracked = !volatile && !engine.sysmem_cache_coherent(plan.gpu);
+                    let cached = l2_tracked
+                        && cache != 0
+                        && gpu_cacheable
+                        && self.classes.memory.sysmem_gpu_cache_allowed(pages);
+                    let st = engine.map_space_sysmem_with_flags(
                         plan.gpu,
                         plan.space_pdb,
                         plan.va_aligned,
@@ -2851,17 +2860,14 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
                         pte_kind,
                         // shared pages and a GPU's RUSD buffer (written by GSP-RM) map read-only
                         read_only || shared || self.classes.rusd.is_buffer(plan.mem.gpu, pages),
-                        // Without CPU/GPU-L2 coherence pages the CPU caches (NV_MEMORY_CACHED
-                        // = 0) or maps (`Table::sysmem_cpu_map`) bypass the GPU L2 whatever the
-                        // map flags ask; "device" memory no CPU maps stays cached, recorded so
-                        // a later CPU map of it is refused.
-                        volatile
-                            || (!engine.sysmem_cache_coherent(plan.gpu)
-                                && (cache == 0
-                                    || !gpu_cacheable
-                                    || !self.classes.memory.sysmem_gpu_map_cached(pages))),
+                        volatile || (l2_tracked && !cached),
                         plan.dma_sparse,
-                    )
+                    );
+                    // A failed map whose rollback was confirmed left no cached PTE behind.
+                    if cached && (st == status::OK || engine.last_map_unconfirmed()) {
+                        self.classes.memory.sysmem_gpu_cached_installed(pages);
+                    }
+                    st
                 } else {
                     status::INVALID_ARGUMENT
                 }

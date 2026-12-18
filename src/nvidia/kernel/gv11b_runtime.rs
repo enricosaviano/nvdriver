@@ -69,3 +69,18 @@ pub unsafe extern "C" fn nv_rs_gv11b_runtime_deactivate(pci: *mut c_void) -> i32
     unsafe { nv_rs_rm_api_unlock() };
     result.err().unwrap_or(0)
 }
+
+/// Drops retirement work a failed [`nv_rs_gv11b_runtime_deactivate`] retained for the `GV11B`
+/// `gpu_id`, once the platform confirmed the GPU stopped and before it frees the carveout.
+///
+/// # Safety
+/// Called from process context with no nvidia_rs lock held.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nv_rs_gv11b_runtime_forget(gpu_id: u32) {
+    // SAFETY: the RM API lock is taken and released here; the callee balances the node lock.
+    unsafe {
+        nv_rs_rm_api_lock();
+        crate::rmapi_node::forget_stopped_zero_fb(gpu_id);
+        nv_rs_rm_api_unlock();
+    }
+}

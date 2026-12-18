@@ -8267,6 +8267,20 @@ impl LiveEngine {
         status::OK
     }
 
+    /// The zero-FB GPU was confirmed stopped (held in reset or powered off) with retirement work
+    /// retained: nothing in hardware references that work any more, and the carveout holding
+    /// its page tables is about to be freed, so the work is dropped with the carveout.
+    fn forget_stopped_zero_fb(&mut self) {
+        self.clear_and_free();
+        self.pt_quiescence_unconfirmed = false;
+        self.used_runlists = 0;
+        self.gv11b_bar2 = None;
+        self.zero_fb = None;
+        self.gv11b_cfg = None;
+        self.gpu_id = 0;
+        self.uvm_lifetime = 0;
+    }
+
     fn unbind_tracked_channels(&self) -> bool {
         let mut clean = true;
         for &ch in self.tracked_channels.as_slice() {
@@ -8689,9 +8703,13 @@ impl LiveEngine {
             self.gpu_id = 0;
         }
         self.pci = core::ptr::null_mut();
-        // The carveout is the caller's and is freed once the GPU is stopped.
-        self.zero_fb = None;
-        self.gv11b_cfg = None;
+        // The carveout is the caller's. A retry of retained work runs through it (it holds the
+        // page tables), and the caller keeps it until the GPU is confirmed stopped, then calls
+        // `forget_stopped_zero_fb` before freeing it.
+        if self.gpu_id == 0 {
+            self.zero_fb = None;
+            self.gv11b_cfg = None;
+        }
         let retired = pt_clean && hw_clean && bar1_clean && bar2_clean;
         if retired {
             self.uvm_lifetime = 0;
@@ -12309,6 +12327,16 @@ impl LiveEnginePool {
 
     pub(crate) fn has_retained_recovery(&self, gpu_id: u32) -> bool {
         self.engines.iter().any(|engine| Self::retains_recovery(engine, gpu_id))
+    }
+
+    /// See [`LiveEngine::forget_stopped_zero_fb`]: the platform confirmed `gpu_id` stopped and
+    /// is about to free its carveout.
+    pub(crate) fn forget_stopped_zero_fb(&mut self, gpu_id: u32) {
+        for engine in &mut self.engines {
+            if engine.zero_fb.is_some() && Self::retains_recovery(engine, gpu_id) {
+                engine.forget_stopped_zero_fb();
+            }
+        }
     }
 
     #[cfg(not(nv_rs_edu_guest))]
@@ -15963,6 +15991,45 @@ mod tests {
         assert_eq!(eng.gpu_id, 0);
         assert!(eng.available());
         eng.clear_and_free();
+    }
+
+    #[test]
+    fn gv11b_retained_work_keeps_the_carveout_until_the_stop_is_confirmed() {
+        let mock = MockPraminGuard::install();
+        let mut carveout = vec![0u8; 0x1000];
+        let zero_fb = ZeroFbCarveout { kva: carveout.as_mut_ptr(), iova: 0x1_c000_0000, bytes: 0x1000 };
+        let mut pool = LiveEnginePool::new();
+        let eng = &mut pool.engines[0];
+        eng.pci = mock.pci();
+        eng.gpu_id = 7;
+        eng.arch_mode = EngineArchMode::VoltaGv100;
+        eng.zero_fb = Some(zero_fb);
+        eng.gv11b_bar2 = Some(Gv11bBar2 { prev_block: 0xe087_9c24 });
+        mock.with(|m| m.fail_bar2_block_write = true);
+        assert!(!eng.deactivate());
+        // A retry runs through the carveout, so a failed stop keeps it.
+        assert!(eng.zero_fb.is_some());
+        assert!(pool.has_retained_recovery(7));
+
+        // Another GPU's confirmed stop leaves it alone; this GPU's drops the work.
+        pool.forget_stopped_zero_fb(8);
+        assert!(pool.has_retained_recovery(7));
+        pool.forget_stopped_zero_fb(7);
+        assert!(!pool.has_retained_recovery(7));
+        let eng = &pool.engines[0];
+        assert!(eng.zero_fb.is_none() && eng.gv11b_bar2.is_none());
+        assert_eq!(eng.gpu_id, 0);
+        assert!(eng.available());
+
+        // A clean stop drops the carveout at once.
+        let eng = &mut pool.engines[0];
+        eng.pci = mock.pci();
+        eng.gpu_id = 7;
+        eng.zero_fb = Some(zero_fb);
+        mock.with(|m| m.fail_bar2_block_write = false);
+        assert!(eng.deactivate());
+        assert!(eng.zero_fb.is_none());
+        pool.clear_and_free();
     }
 
     #[test]

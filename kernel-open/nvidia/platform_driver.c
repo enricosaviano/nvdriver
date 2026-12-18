@@ -1606,6 +1606,7 @@ static void nv_rs_platform_reclaim_retained_for(struct device *dev, bool force_s
 }
 
 static void nv_rs_platform_free_bringup_dma(struct nv_rs_platform_gpu *g, bool stop_confirmed);
+static void nv_rs_platform_runtime_forget(struct nv_rs_platform_gpu *g);
 #if defined(CONFIG_PM_GENERIC_DOMAINS) || defined(NV_RS_PLATFORM_HOST_FIXTURE)
 static void nv_rs_genpd_pd_dev_destroy(struct device *pd_dev, bool added);
 #endif
@@ -1960,6 +1961,8 @@ static void nv_rs_platform_quiesce(struct nv_rs_platform_gpu *g)
         pm_runtime_disable(dev);
         g->pm_active = false;
     }
+    if (stop_confirmed)
+        nv_rs_platform_runtime_forget(g);
     nv_rs_platform_free_bringup_dma(g, stop_confirmed);
     nv_rs_platform_free_inst_block(g);
 
@@ -2844,6 +2847,7 @@ int nv_rs_platform_gr_bringup(struct nv_rs_platform_gpu *g)
 extern int nv_rs_gv11b_runtime_activate(void *pci, void *kva, u64 iova, u64 bytes,
                                         const u8 *netlist, size_t netlist_len, u64 main_ctx_size);
 extern int nv_rs_gv11b_runtime_deactivate(void *pci);
+extern void nv_rs_gv11b_runtime_forget(u32 gpu);
 extern u32 nv_rs_gv11b_events_start(void *pci, u32 gpu);
 extern void nv_rs_gv11b_events_stop(void *pci);
 extern void nv_rs_gv11b_events_release(void *pci);
@@ -2870,6 +2874,15 @@ static void nv_rs_platform_runtime_stop(struct nv_rs_platform_gpu *g)
         nv_rs_pci_put(g->rt_lease);
         g->rt_lease = NULL;
     }
+}
+
+/* The GPU is confirmed stopped: drop runtime work a failed stop retained, before the carveout
+ * holding its page tables is freed. */
+static void nv_rs_platform_runtime_forget(struct nv_rs_platform_gpu *g)
+{
+    if (g->rt_carveout_cpu)
+        nv_rs_gv11b_runtime_forget(nv_rs_rmapi_gpu_id_for_bdf(NV_RS_PLAT_DOMAIN, NV_RS_PLAT_BUS,
+                                                              NV_RS_PLAT_SLOT));
 }
 
 /* tegra_gv11b_runtime_mb: channels/GR contexts on a coherent carveout used as engine "VRAM". */
@@ -2926,6 +2939,7 @@ static void nv_rs_platform_runtime_start(struct nv_rs_platform_gpu *g)
 }
 #else
 static void nv_rs_platform_runtime_stop(struct nv_rs_platform_gpu *g) { (void)g; }
+static void nv_rs_platform_runtime_forget(struct nv_rs_platform_gpu *g) { (void)g; }
 static void nv_rs_platform_runtime_start(struct nv_rs_platform_gpu *g)
 {
     (void)g;

@@ -1262,17 +1262,31 @@ pub(crate) struct ExternalMemory {
     pub cpu_cached: bool,
 }
 
-/// [`nv_rs_core::rmapi::memory::Table::sysmem_gpu_map_cached`] on the node's memory table.
+/// [`nv_rs_core::rmapi::memory::Table::sysmem_gpu_cache_allowed`] on the node's memory table.
 ///
 /// # Safety
 /// The caller holds `nv_rs_rmapi_node_lock`.
 #[cfg(not(nv_rs_edu_guest))]
-pub(crate) unsafe fn sysmem_gpu_map_cached(pages: u64) -> bool {
+pub(crate) unsafe fn sysmem_gpu_cache_allowed(pages: u64) -> bool {
     // SAFETY: the node lock is held (caller), so the node is not shared.
     unsafe {
         RMAPI_NODE_PTR
             .as_mut()
-            .is_some_and(|node| node.classes.memory.sysmem_gpu_map_cached(pages))
+            .is_some_and(|node| node.classes.memory.sysmem_gpu_cache_allowed(pages))
+    }
+}
+
+/// [`nv_rs_core::rmapi::memory::Table::sysmem_gpu_cached_installed`] on the node's memory table.
+///
+/// # Safety
+/// The caller holds `nv_rs_rmapi_node_lock`.
+#[cfg(not(nv_rs_edu_guest))]
+pub(crate) unsafe fn sysmem_gpu_cached_installed(pages: u64) {
+    // SAFETY: the node lock is held (caller), so the node is not shared.
+    unsafe {
+        if let Some(node) = RMAPI_NODE_PTR.as_mut() {
+            node.classes.memory.sysmem_gpu_cached_installed(pages);
+        }
     }
 }
 
@@ -2917,6 +2931,24 @@ pub(crate) unsafe fn activate_runtime_zero_fb(
     }
 }
 
+/// The platform confirmed the zero-FB GPU `gpu_id` stopped and frees its carveout next:
+/// retained retirement work is dropped (see `LiveEnginePool::forget_stopped_zero_fb`).
+///
+/// # Safety
+/// Caller holds `nv_rs_rm_api_lock` and not the node lock.
+#[cfg(not(nv_rs_edu_guest))]
+pub(crate) unsafe fn forget_stopped_zero_fb(gpu_id: u32) {
+    // SAFETY: lock order as in `activate_runtime_zero_fb` (RM API lock released, node lock
+    // taken, then the reverse); the engine pool is only changed under the node lock.
+    unsafe {
+        nv_rs_rm_api_unlock();
+        nv_rs_rmapi_node_lock();
+        (*ptr::addr_of_mut!(LIVE_ENGINES)).forget_stopped_zero_fb(gpu_id);
+        nv_rs_rmapi_node_unlock();
+        nv_rs_rm_api_lock();
+    }
+}
+
 /// [`activate_runtime_zero_fb`] with the node lock held.
 #[cfg(not(nv_rs_edu_guest))]
 unsafe fn activate_runtime_zero_fb_locked(
@@ -2937,6 +2969,10 @@ unsafe fn activate_runtime_zero_fb_locked(
             return Err(-19);
         }
         let engines = &mut *ptr::addr_of_mut!(LIVE_ENGINES);
+        // Work a failed stop retained is retried through this lease first; the GPU stays
+        // refused while it cannot be.
+        let generation = crate::gpu_registry::generation_for_pci(pci).unwrap_or(0);
+        check_runtime_recovery(engines, gpu_id, pci, generation)?;
         engines.activate_zero_fb(
             gpu_id,
             pci,
