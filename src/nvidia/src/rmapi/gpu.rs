@@ -7683,8 +7683,9 @@ pub fn ce_all_caps_for_arch(
             // A single async LCE carries both system-memory directions, the rule the RM's PCE
             // assignment applies when one PCIe LCE is configured (`kernel_ce_gb100.c`:
             // `numLces == 1` -> `SYSMEM_READ | SYSMEM_WRITE`). Xavier's GV11B maps its PCEs to
-            // LCE2 only, and libcuda needs a `SYSMEM_WRITE` CE for device-to-host copies.
-            let single_async = present & 0x0c == 0x04;
+            // LCE2 only, and libcuda needs a `SYSMEM_WRITE` CE for device-to-host copies. The
+            // rule is by count, so a sole LCE3 gets both directions as well.
+            let single_async = matches!(present & 0x0c, 0x04 | 0x08);
             for lce in 0..4usize {
                 if (present >> lce) & 1 == 0 {
                     continue;
@@ -7697,7 +7698,7 @@ pub fn ce_all_caps_for_arch(
                             0x01e1
                         }
                     }
-                    2 if single_async => 0x03ec,
+                    2 | 3 if single_async => 0x03ec,
                     2 => 0x03e4,
                     _ => 0x03e8,
                 };
@@ -9838,6 +9839,22 @@ pub trait EvictionEngine: Engine {
 }
 
 /// State of the GPU-bound objects, beside the resource server's handle database.
+/// The CPU maps `backing` (a map call or a mapping made at allocation): on a zero-FB GPU, whose
+/// L2 does not see CPU stores (`Engine::sysmem_cache_coherent`), its system pages are then never
+/// GPU-cached, through any handle ([`memory::Table::sysmem_cpu_map`]).
+pub(crate) fn sysmem_cpu_map<A: RmAlloc>(
+    gpus: &GpuTable,
+    memory: &mut memory::Table<A>,
+    gpu: u32,
+    pages: memory::OsToken,
+) -> Result<(), NvStatus> {
+    if gpus.facts(gpu).is_some_and(GpuFacts::is_zero_fb) {
+        memory.sysmem_cpu_map(pages)
+    } else {
+        Ok(())
+    }
+}
+
 pub struct GpuClasses<const N: usize, A: RmAlloc = DefaultAlloc> {
     // Owns the unpublished GTT allocation and an export pin on the source.
     pending_evictions: Slab<(memory::Object, Backing), 0, A>,
@@ -15774,6 +15791,16 @@ impl<const N: usize, A: RmAlloc> Bound<'_, N, A> {
                 return err;
             }
         }
+        if request.kernel_mapping && !self.classes.memory.sysmem_l2_reserve() {
+            self.os.free_pages(
+                device.gpu_id,
+                pages,
+                count,
+                request.contiguous,
+                request.cache,
+            );
+            return status::INSUFFICIENT_RESOURCES;
+        }
         if request.kernel_mapping {
             if let Err(status) = self.os.kernel_map(device.gpu_id, pages, request.size) {
                 self.os.free_pages(
@@ -15812,6 +15839,11 @@ impl<const N: usize, A: RmAlloc> Bound<'_, N, A> {
                 duped: false,
             },
         );
+        // The notifier's kernel mapping exists from now on. New pages hold no GPU L2 state and
+        // the room was reserved above, so recording that cannot fail.
+        if result == status::OK && request.kernel_mapping {
+            let _ = sysmem_cpu_map(self.gpus, &mut self.classes.memory, gpu, pages);
+        }
         // No table entry owns the pages after a failed insert.
         if result != status::OK {
             if request.kernel_mapping {

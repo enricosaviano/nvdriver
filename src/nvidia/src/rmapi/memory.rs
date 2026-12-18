@@ -3449,6 +3449,11 @@ pub fn os_descriptor(flags: u32, address: u64, limit: u64) -> Result<OsDescripto
 /// A page allocation, a pinned user range or a kernel mapping the operating system made.
 pub type OsToken = u64;
 
+/// [`Table::sysmem_cpu_map`]: the CPU maps the pages.
+const SYSMEM_CPU_VISIBLE: u8 = 1;
+/// [`Table::sysmem_gpu_map_cached`]: a GPU mapping may cache the pages in the GPU L2.
+const SYSMEM_GPU_CACHED: u8 = 2;
+
 /// The ioctl's pin result for one OS descriptor allocation.
 #[repr(C)]
 pub struct OsDescPin {
@@ -4684,6 +4689,10 @@ pub struct Table<A: RmAlloc = DefaultAlloc> {
     /// Merge buffer of [`sort_extents_for_merge`] (as long as the longest `scratch` it sorted).
     sort_buf: DynVec<Extent, A>,
     scatter_id_scratch: DynVec<u32, A>,
+    /// GPU L2 state of system-page tokens on GPUs whose L2 does not see CPU stores
+    /// (`Engine::sysmem_cache_coherent` false): `SYSMEM_CPU_VISIBLE` and/or `SYSMEM_GPU_CACHED`.
+    /// Kept per token, so every handle of the pages (duplicates, FD imports) shares it.
+    sysmem_l2: DynVec<(OsToken, u8), A>,
     /// Per-GPU retired 4 KiB physical VRAM page byte addresses (from InfoROM `PBL`, #1683).
     retired_pages: DynVec<(u32, u64), A>,
     /// Scratch lengths of free gaps intersected by pins during a client snapshot.
@@ -4882,6 +4891,7 @@ impl<A: RmAlloc> Table<A> {
             scratch: DynVec::new(),
             sort_buf: DynVec::new(),
             scatter_id_scratch: DynVec::new(),
+            sysmem_l2: DynVec::new(),
             retired_pages: DynVec::new(),
             client_changed_gaps: DynVec::new(),
             video_caches: DynVec::new(),
@@ -9207,6 +9217,14 @@ impl<A: RmAlloc> Table<A> {
         object: Object,
         stamp: Option<VirtRootStamp>,
     ) -> Result<(), NvStatus> {
+        // New pages (not another handle of live ones) start with no GPU L2 state: the OS
+        // reuses tokens, and a freed allocation's state must not reach its successor.
+        if let Backing::System { pages, .. } = object.backing
+            && !self.sysmem_l2.is_empty()
+            && !self.has_backing_ref(object.gpu, object.backing)
+        {
+            self.sysmem_l2_forget(pages);
+        }
         let slot = self
             .objects
             .alloc_slot()
@@ -9371,6 +9389,62 @@ impl<A: RmAlloc> Table<A> {
             let _ = self.remove(client, handle);
         }
     }
+    fn sysmem_l2_slot(&self, pages: OsToken) -> Option<usize> {
+        self.sysmem_l2.iter().position(|&(token, _)| token == pages)
+    }
+
+    fn sysmem_l2_forget(&mut self, pages: OsToken) {
+        if let Some(i) = self.sysmem_l2_slot(pages) {
+            let last = self.sysmem_l2.len() - 1;
+            self.sysmem_l2.as_mut_slice().swap(i, last);
+            let _ = self.sysmem_l2.pop();
+        }
+    }
+
+    /// Adds `flag` to the state of `pages`; `false` when no entry could be recorded.
+    fn sysmem_l2_add(&mut self, pages: OsToken, flag: u8) -> bool {
+        match self.sysmem_l2_slot(pages) {
+            Some(i) => {
+                self.sysmem_l2.as_mut_slice()[i].1 |= flag;
+                true
+            }
+            None => self.sysmem_l2.try_push((pages, flag)),
+        }
+    }
+
+    /// Room for one more GPU L2 state entry, so a following [`Self::sysmem_cpu_map`] of new
+    /// pages cannot fail.
+    pub fn sysmem_l2_reserve(&mut self) -> bool {
+        self.sysmem_l2.reserve_total(self.sysmem_l2.len() + 1)
+    }
+
+    fn sysmem_l2_state(&self, pages: OsToken) -> u8 {
+        self.sysmem_l2_slot(pages)
+            .map_or(0, |i| self.sysmem_l2.as_slice()[i].1)
+    }
+
+    /// The CPU is about to map `pages` on a GPU whose L2 does not see CPU stores. From now on
+    /// every GPU mapping of the pages, through any handle, bypasses the L2. A GPU mapping that
+    /// may already cache them would keep serving stale lines after CPU stores, so the CPU
+    /// mapping is refused (`INVALID_STATE`) until the pages are reallocated.
+    pub fn sysmem_cpu_map(&mut self, pages: OsToken) -> Result<(), NvStatus> {
+        if self.sysmem_l2_state(pages) & SYSMEM_GPU_CACHED != 0 {
+            return Err(status::INVALID_STATE);
+        }
+        if !self.sysmem_l2_add(pages, SYSMEM_CPU_VISIBLE) {
+            return Err(status::INSUFFICIENT_RESOURCES);
+        }
+        Ok(())
+    }
+
+    /// Whether a GPU mapping of `pages` that the caller would make GPU-cacheable may be, on a
+    /// GPU whose L2 does not see CPU stores: not when the CPU maps the pages, and not when the
+    /// cached mapping cannot be recorded (it is then made volatile, never left untracked).
+    pub fn sysmem_gpu_map_cached(&mut self, pages: OsToken) -> bool {
+        self.sysmem_l2_state(pages) & SYSMEM_CPU_VISIBLE == 0
+            && self.sysmem_l2_add(pages, SYSMEM_GPU_CACHED)
+    }
+
     /// Returns `true` if any remaining live memory handle or FD export slot still references
     /// the same OS system-page token, pinned user range or GPU VRAM region, preventing UAF
     /// when an original handle is freed before its `NV_ESC_RM_DUP_OBJECT` / FD-imported alias.
@@ -11176,6 +11250,51 @@ pub(super) mod tests {
                 spilled: false,
             }
         ));
+    }
+
+    #[test]
+    fn sysmem_gpu_l2_state_is_shared_per_token_and_reset_by_new_pages() {
+        let object = |handle, pages| Object {
+            client: 1,
+            handle,
+            gpu: 0x100,
+            size: 0x1000,
+            backing: Backing::System {
+                pages,
+                contiguous: false,
+                cache: 1,
+                gpu_cacheable: true,
+                kernel_mapped: false,
+                shared: false,
+                pte_kind: 0,
+                spilled: false,
+            },
+            p2p: 0,
+            device_read_only: false,
+            duped: false,
+        };
+        let mut table: Table = Table::new();
+        table.insert(object(10, 0x41)).unwrap();
+        table.insert(object(20, 0x42)).unwrap();
+        // A handle of the same pages (a duplicate) shares their state.
+        table.insert(object(11, 0x41)).unwrap();
+
+        // CPU-mapped pages are never GPU-cached afterwards.
+        assert_eq!(table.sysmem_cpu_map(0x41), Ok(()));
+        assert!(!table.sysmem_gpu_map_cached(0x41));
+        // GPU-cached pages refuse a later CPU mapping.
+        assert!(table.sysmem_gpu_map_cached(0x42));
+        assert_eq!(table.sysmem_cpu_map(0x42), Err(status::INVALID_STATE));
+
+        // Freeing one of two handles keeps the state; new pages under a reused token reset it.
+        let _ = table.remove(1, 10);
+        assert!(!table.sysmem_gpu_map_cached(0x41));
+        let _ = table.remove(1, 11);
+        let _ = table.remove(1, 20);
+        table.insert(object(30, 0x42)).unwrap();
+        assert_eq!(table.sysmem_cpu_map(0x42), Ok(()));
+        table.insert(object(31, 0x41)).unwrap();
+        assert!(table.sysmem_gpu_map_cached(0x41));
     }
 
     #[test]

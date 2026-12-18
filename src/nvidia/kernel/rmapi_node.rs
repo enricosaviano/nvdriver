@@ -2853,6 +2853,20 @@ pub(crate) struct ExternalMemory {
     pub cpu_cached: bool,
 }
 
+/// [`nv_rs_core::rmapi::memory::Table::sysmem_gpu_map_cached`] on the node's memory table.
+///
+/// # Safety
+/// The caller holds `nv_rs_rmapi_node_lock`.
+#[cfg(not(nv_rs_edu_guest))]
+pub(crate) unsafe fn sysmem_gpu_map_cached(pages: u64) -> bool {
+    // SAFETY: the node lock is held (caller), so the node is not shared.
+    unsafe {
+        RMAPI_NODE_PTR
+            .as_mut()
+            .is_some_and(|node| node.classes.memory.sysmem_gpu_map_cached(pages))
+    }
+}
+
 impl ExternalMemory {
     /// R580 nvGpuOpsBuildExternalAllocPtes chooses the layout before the aperture.
     /// Explicit block-linear format uses the mapping GPU's generic block-linear kind.
