@@ -1405,7 +1405,8 @@ fn load_sw_bundle_init<I: Io>(io: &mut I, list: &[u8], gr_engine_id: u32) -> NvS
 
 /// `gv11b_gr_init_load_sw_veid_bundle` + `gv11b_gr_init_write_bundle_veid_state`. A
 /// non-GO_IDLE bundle goes to all `GV11B_MAX_SUBCTX` VEIDs with an FE-idle wait after
-/// each; only the last wait's status is kept, as in nvgpu.
+/// each. nvgpu keeps only the last wait's status; here the first failed wait ends the
+/// replay, so a later success cannot hide it and a stuck FE costs one wait budget, not 64.
 fn load_sw_veid_bundle<I: Io>(io: &mut I, list: &[u8], gr_engine_id: u32) -> NvStatus {
     let mut last = 0u32;
     for (i, (addr, value)) in av(list).enumerate() {
@@ -1424,6 +1425,9 @@ fn load_sw_veid_bundle<I: Io>(io: &mut I, list: &[u8], gr_engine_id: u32) -> NvS
                     addr | ((veid & 0x3f) << GR_PIPE_BUNDLE_ADDRESS_VEID_SHIFT),
                 );
                 st = wait_fe_idle(io);
+                if st != NvStatus::OK {
+                    break;
+                }
             }
             st
         };
@@ -1499,8 +1503,10 @@ pub fn init_hw_state<I: Io>(
     step(2, fecs_bind(io, inst_block_word(inst_block_phys, aperture)))?;
     // nvgpu overwrites this status before testing it.
     let _ = wait_idle(io, cfg.gr_engine_id);
+    // The netlist parser bounds each region, not each register offset: an entry the
+    // register path rejects fails the step instead of leaving a hole in the golden image.
     for (addr, value) in aiv(lists.sw_ctx_load) {
-        io.write32(addr, value);
+        io.write32_checked(addr, value).map_err(|st| (3, st))?;
     }
     step(3, set_hww_esr_report_mask(io))?;
     step(3, preemption_state(io))?;

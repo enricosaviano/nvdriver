@@ -8138,6 +8138,10 @@ pub(crate) struct Gv100RuntimeFacts {
 /// Zero-FB counterpart of [`activate_runtime`] for a platform GPU (`GV11B`): the engine's
 /// "VRAM" is `carveout`, there is no BAR1, no video heap for RM clients and no NVLink.
 ///
+/// The GPU is already published when this runs, so ioctls and the platform interrupt service
+/// can reach `RMAPI_NODE_PTR` and `LIVE_ENGINES`: they are changed under the node lock, taken
+/// with the same order as `deactivate_runtime` (outer RM API lock released first).
+///
 /// # Safety
 /// Caller holds `nv_rs_rm_api_lock`; `pci` is a live platform lease.
 #[cfg(not(nv_rs_edu_guest))]
@@ -8147,6 +8151,27 @@ pub(crate) unsafe fn activate_runtime_zero_fb(
     carveout: crate::rmapi_engine::ZeroFbCarveout,
     golden: &nv_rs_core::gpu::gv11b_golden::Gv11bNetlistLists<'_>,
 ) -> Result<(), i32> {
+    // SAFETY: the caller holds the RM API lock released here and retaken below; every return
+    // of `activate_runtime_zero_fb_locked` comes back here, so both locks are balanced.
+    unsafe {
+        nv_rs_rm_api_unlock();
+        nv_rs_rmapi_node_lock();
+        let result = activate_runtime_zero_fb_locked(pci, main_ctx_size, carveout, golden);
+        nv_rs_rmapi_node_unlock();
+        nv_rs_rm_api_lock();
+        result
+    }
+}
+
+/// [`activate_runtime_zero_fb`] with the node lock held.
+#[cfg(not(nv_rs_edu_guest))]
+unsafe fn activate_runtime_zero_fb_locked(
+    pci: *mut core::ffi::c_void,
+    main_ctx_size: u64,
+    carveout: crate::rmapi_engine::ZeroFbCarveout,
+    golden: &nv_rs_core::gpu::gv11b_golden::Gv11bNetlistLists<'_>,
+) -> Result<(), i32> {
+    // SAFETY: the node lock is held (caller), so the node and engine pool are not shared.
     unsafe {
         let node_ptr = RMAPI_NODE_PTR;
         if node_ptr.is_null() {

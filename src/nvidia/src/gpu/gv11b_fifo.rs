@@ -175,19 +175,24 @@ pub const FIFO_INTR_0_CTXSW_TIMEOUT: u32 = 0x2;
 const FIFO_INTR_CTXSW_TIMEOUT_INFO: u32 = 0x0000_3200;
 const CTXSW_TIMEOUT_INFO_COUNT: u32 = 4;
 
-/// What `service_ctxsw_timeout` found: the engines whose ctxsw timeout was pending, and per
-/// engine (index = host engine id, the first `CTXSW_TIMEOUT_INFO_COUNT`) its info word.
+/// What `service_ctxsw_timeout` found: the engines whose ctxsw timeout was pending, per engine
+/// (index = host engine id, the first `CTXSW_TIMEOUT_INFO_COUNT`) its info word, and the
+/// pending engines whose info word could not be read (their `info` slot stays 0).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CtxswTimeout {
     pub engines: u32,
     pub info: [u32; CTXSW_TIMEOUT_INFO_COUNT as usize],
+    pub unreadable: u32,
 }
 
 /// The register half of `gv11b_fifo_handle_ctxsw_timeout`: read the pending engines, snap each
 /// engine's info word (it only stays frozen while that engine's bit is pending), then clear
 /// exactly the engines read. Until this write `fifo_intr_0` bit 1 stays asserted whatever is
 /// written to `fifo_intr_0`, and every later timeout on the engine is reported only as
-/// `DROPPED_TIMEOUT`. TSG recovery is the caller's: an info word names the TSG (`next_tsgid`
+/// `DROPPED_TIMEOUT`. An engine whose info word reads as a PRI error is still cleared, so one
+/// unreadable engine cannot keep the FIFO interrupt pending; it is reported in `unreadable`.
+/// Only a failed read of the pending mask itself is an error (nothing is written then).
+/// TSG recovery is the caller's: an info word names the TSG (`next_tsgid`
 /// 29:16 for a load, `prev_tsgid` 13:0 for a save or switch, `ctxsw_state` 15:14) and whether
 /// it still needs one (`status` 31:30 `AWAITING_ACK` or `ENG_WAS_RESET`).
 pub fn service_ctxsw_timeout<I: Io>(io: &mut I) -> Result<CtxswTimeout, NvStatus> {
@@ -200,7 +205,10 @@ pub fn service_ctxsw_timeout<I: Io>(io: &mut I) -> Result<CtxswTimeout, NvStatus
     }
     for (i, slot) in out.info.iter_mut().enumerate() {
         if out.engines & (1 << i) != 0 {
-            *slot = read(io, FIFO_INTR_CTXSW_TIMEOUT_INFO + 4 * i as u32)?;
+            match read(io, FIFO_INTR_CTXSW_TIMEOUT_INFO + 4 * i as u32) {
+                Ok(info) => *slot = info,
+                Err(_) => out.unreadable |= 1 << i,
+            }
         }
     }
     io.write32(FIFO_INTR_CTXSW_TIMEOUT, out.engines);

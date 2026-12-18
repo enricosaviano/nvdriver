@@ -1998,13 +1998,24 @@ impl ZeroFbCarveout {
         // In bounds of the coherent allocation, checked above.
         Some(unsafe { self.kva.add(off as usize) })
     }
-    fn read32(&self, phys: u64) -> Option<u32> {
+    /// Kernel pointer to the aligned word at IOVA `phys`, or `None` outside the carveout or
+    /// for an address that is not 4-byte aligned (a volatile word access requires it).
+    fn word_at(&self, phys: u64) -> Option<*mut u32> {
         let p = self.at(phys, 4)?;
-        Some(unsafe { core::ptr::read_volatile(p.cast::<u32>()) })
+        if p as usize & 3 != 0 {
+            return None;
+        }
+        Some(p.cast::<u32>())
+    }
+    fn read32(&self, phys: u64) -> Option<u32> {
+        let p = self.word_at(phys)?;
+        // SAFETY: `word_at` returned an aligned pointer to 4 bytes inside the live carveout.
+        Some(unsafe { core::ptr::read_volatile(p) })
     }
     fn write32(&self, phys: u64, value: u32) -> Option<()> {
-        let p = self.at(phys, 4)?;
-        unsafe { core::ptr::write_volatile(p.cast::<u32>(), value) };
+        let p = self.word_at(phys)?;
+        // SAFETY: `word_at` returned an aligned pointer to 4 bytes inside the live carveout.
+        unsafe { core::ptr::write_volatile(p, value) };
         Some(())
     }
     fn zero(&self, phys: u64, bytes: u64) -> Option<()> {
@@ -8883,6 +8894,21 @@ impl LiveEngine {
         )
     }
 
+    /// A failed activation leaves the engine inactive. A zero-FB activation also drops its
+    /// lease, carveout and GV11B configuration: the platform frees the carveout without a
+    /// deactivate when activation fails, and a later legacy activation of this slot must not
+    /// find them.
+    fn abort_activation(&mut self, code: i32) -> Result<(), i32> {
+        self.active = false;
+        self.retirement_pending = false;
+        if self.zero_fb.is_some() {
+            self.zero_fb = None;
+            self.gv11b_cfg = None;
+            self.pci = core::ptr::null_mut();
+        }
+        Err(code)
+    }
+
     /// [`Self::activate`] body. A zero-FB GPU passes its carveout and no BAR2 plan: "VRAM" is the
     /// carveout, and BAR1 (identity or dynamic) and the CE scrubber are not set up, since the
     /// CPU reaches all of it through the kernel mapping.
@@ -9020,7 +9046,7 @@ impl LiveEngine {
                     }
                     self.vram_cursor = runlist_saved_cursor;
                     self.pci = core::ptr::null_mut();
-                    return Err(-12);
+                    return self.abort_activation(-12);
                 };
                 self.runlist_bufs[rl][b] = addr;
             }
@@ -9049,10 +9075,7 @@ impl LiveEngine {
             GoldenInput::Gv11b(_) => {
                 match nv_rs_core::gpu::gv11b_golden::read_config(self) {
                     Ok(cfg) => Some(cfg),
-                    Err(_) => {
-                        self.active = false;
-                        return Err(-5);
-                    }
+                    Err(_) => return self.abort_activation(-5),
                 }
             }
             GoldenInput::Gv100(_) => None,
@@ -9121,8 +9144,10 @@ impl LiveEngine {
                         },
                     };
                     // nvgpu `nvgpu_gr_obj_ctx_save_golden_ctx`: the image FECS saved through the
-                    // GPU L2 reaches memory before the CPU reads it.
-                    if gv11b_cfg.is_some() && self.l2_flush(true).is_err() {
+                    // GPU L2 reaches memory before the CPU reads it; without that the golden
+                    // image is not usable and activation fails below.
+                    let golden_l2_ok = gv11b_cfg.is_none() || self.l2_flush(true).is_ok();
+                    if !golden_l2_ok {
                         unsafe { nv_rs_bringup_note(pci, NOTE_GOLDEN_L2_FLUSH, 1) };
                     }
                     unsafe {
@@ -9135,7 +9160,7 @@ impl LiveEngine {
                             nv_rs_bringup_note(pci, NOTE_GOLDEN_PRI_VAL, self.golden_last_pri_error.1);
                         }
                     }
-                    golden_ok = out.status == NvStatus::OK;
+                    golden_ok = out.status == NvStatus::OK && golden_l2_ok;
                 }
             }
             self.flush_bus();
@@ -9143,8 +9168,7 @@ impl LiveEngine {
         // Fail-closed: only expose live channel scheduling if golden context creation succeeded
         // and, when dynamic BAR1 mode was selected, dynamic BAR1 initialized cleanly.
         if !golden_ok {
-            self.active = false;
-            return Err(-5);
+            return self.abort_activation(-5);
         }
         self.gr_golden_ready = true;
         if use_dynamic_bar1 && zero_fb.is_none() {
@@ -9937,15 +9961,22 @@ impl LiveEngine {
         // runlist -> LCE map below does not know. nvgpu resets each LCE still holding the TSG
         // whose preempt is pending; if that clears the preempt, recovery is done.
         if self.zero_fb.is_some() {
-            let preempt = self.rd32(TSG_PREEMPT_REG);
-            if preempt != u32::MAX && (preempt & (1 << 20)) != 0 {
+            // Only a valid read (not a failed access, not a PRI error) counts: a failed read
+            // must not pass for "preempt no longer pending".
+            let read_preempt = |engine: &Self| {
+                engine
+                    .pci_read32_checked(TSG_PREEMPT_REG)
+                    .ok()
+                    .filter(|&v| !nv_rs_core::gpu::gv11b_acr::is_pri_error(v))
+            };
+            if let Some(preempt) = read_preempt(self).filter(|v| v & (1 << 20) != 0) {
                 let reset = nv_rs_core::gpu::gv11b_fifo::reset_lces_holding_tsg(
                     self,
                     runlist,
                     preempt & 0xfff,
                 );
                 unsafe { nv_rs_bringup_note(self.pci, 0x4c47_00ea, reset.unwrap_or(u32::MAX)) };
-                if (self.rd32(TSG_PREEMPT_REG) & (1 << 20)) == 0 {
+                if read_preempt(self).is_some_and(|v| v & (1 << 20) == 0) {
                     return true;
                 }
             }
@@ -10264,6 +10295,12 @@ impl LiveEngine {
             .position(|s| !s.active && !s.retire_unconfirmed && s.vram != 0)
             .or_else(|| self.tsg_gr_ctxs.iter().position(|s| !s.active && !s.retire_unconfirmed))
         {
+            // nvgpu `nvgpu_gr_global_ctx_load_local_golden_image`: the gr_ctx is GPU
+            // cacheable, so flush and invalidate the L2 before the CPU writes it
+            // (before any backing is taken, so a failed flush consumes none).
+            if self.gv11b_cfg.is_some() {
+                self.l2_flush(true)?;
+            }
             let vram = if self.tsg_gr_ctxs.as_slice()[pos].vram != 0 {
                 self.tsg_gr_ctxs.as_slice()[pos].vram
             } else {
@@ -10272,11 +10309,6 @@ impl LiveEngine {
                     None => return Err(status::NO_MEMORY),
                 }
             };
-            // nvgpu `nvgpu_gr_global_ctx_load_local_golden_image`: the gr_ctx is GPU
-            // cacheable, so flush and invalidate the L2 before the CPU writes it.
-            if self.gv11b_cfg.is_some() {
-                self.l2_flush(true)?;
-            }
             let outcome = match runlists {
                 Some(rl) => self.scrub_ce_copy(vram, self.gr_ctx_vram, main_sz, rl),
                 None => ScrubCeOutcome::Unavailable,
@@ -10310,15 +10342,16 @@ impl LiveEngine {
         if !self.tsg_gr_ctxs.reserve_one() {
             return Err(status::NO_MEMORY);
         }
+        // nvgpu `nvgpu_gr_global_ctx_load_local_golden_image`: the gr_ctx is GPU
+        // cacheable, so flush and invalidate the L2 before the CPU writes it
+        // (before the arena advances, so a failed flush consumes no backing).
+        if self.gv11b_cfg.is_some() {
+            self.l2_flush(true)?;
+        }
         let vram = match self.alloc_vram(backing, 0x1000) {
             Some(v) => v,
             None => return Err(status::NO_MEMORY),
         };
-        // nvgpu `nvgpu_gr_global_ctx_load_local_golden_image`: the gr_ctx is GPU
-        // cacheable, so flush and invalidate the L2 before the CPU writes it.
-        if self.gv11b_cfg.is_some() {
-            self.l2_flush(true)?;
-        }
         let outcome = match runlists {
             Some(rl) => self.scrub_ce_copy(vram, self.gr_ctx_vram, main_sz, rl),
             None => ScrubCeOutcome::Unavailable,
@@ -12228,13 +12261,15 @@ impl LiveEngine {
         if !self.runtime_bar1_reserved && !self.has_retirement_work() {
             self.gpu_id = 0;
         }
-        self.gv11b_bar2_unbind();
+        let bar2_clean = self.gv11b_bar2_unbind().is_ok();
         self.pci = core::ptr::null_mut();
         // The carveout is the caller's and is freed once the GPU is stopped.
         self.zero_fb = None;
+        self.gv11b_cfg = None;
         let retired = pt_clean
             && hw_clean
             && bar1_clean
+            && bar2_clean
             && self.irq_handle.is_null()
             && !self.fault_ring.off_unconfirmed();
         if retired {
@@ -12922,6 +12957,9 @@ impl LiveEngine {
         }
         self.gpu_id = gpu_id;
         self.pci = pci;
+        // A slot last used by a zero-FB GPU keeps neither its carveout nor its GR config.
+        self.zero_fb = None;
+        self.gv11b_cfg = None;
         self.retirement_pending = false;
         self.ptop_copy = None;
         #[cfg(not(nv_rs_edu_guest))]
@@ -13609,11 +13647,9 @@ impl LiveEngine {
     /// `nv_rs_platform_bind_bar2` does.
     #[inline(never)]
     fn gv11b_bar2_bind(&mut self) -> Result<(), NvStatus> {
-        use nv_rs_core::mmu::bar2_setup::{BAR2_BIND_BUSY, BAR2_BLOCK, BIND_STATUS};
-        const BAR2_BLOCK_REG: u64 = BAR2_BLOCK as u64;
-        const BIND_STATUS_REG: u64 = BIND_STATUS as u64;
+        const BAR2_BLOCK_REG: u64 = nv_rs_core::mmu::bar2_setup::BAR2_BLOCK as u64;
         // A VM left from an earlier activation lived in the arena `activate_with` just reset.
-        self.gv11b_bar2_unbind();
+        self.gv11b_bar2_unbind()?;
         let Some(carveout) = self.zero_fb else {
             return Ok(());
         };
@@ -13640,17 +13676,30 @@ impl LiveEngine {
         let block = nv_rs_core::mmu::bar2::encode_gv11b_sysmem_bind(inst)
             .map_err(|_| status::INVALID_STATE)?;
         let prev_block = self.pci_read32_checked(BAR2_BLOCK_REG)?;
-        self.pci_write32_checked(BAR2_BLOCK_REG, block)?;
+        // Recorded before the write, so every later failure (and teardown) can restore it.
+        self.gv11b_bar2 = Some(Gv11bBar2 { prev_block });
+        let bound = self
+            .pci_write32_checked(BAR2_BLOCK_REG, block)
+            .and_then(|()| self.gv11b_bar2_wait_bind());
+        if let Err(st) = bound {
+            // Leave the probe's binding in place rather than a half-bound VM. If that write
+            // fails too, the record stays for `deactivate` to retry and report.
+            let _ = self.gv11b_bar2_unbind();
+            return Err(st);
+        }
+        Ok(())
+    }
+
+    /// Polls `BIND_STATUS` until the BAR2 bind is no longer busy (10 ms).
+    fn gv11b_bar2_wait_bind(&mut self) -> Result<(), NvStatus> {
+        use nv_rs_core::mmu::bar2_setup::{BAR2_BIND_BUSY, BIND_STATUS};
         for _ in 0..1000 {
-            if self.pci_read32_checked(BIND_STATUS_REG)? & BAR2_BIND_BUSY == 0 {
-                self.gv11b_bar2 = Some(Gv11bBar2 { prev_block });
+            if self.pci_read32_checked(u64::from(BIND_STATUS))? & BAR2_BIND_BUSY == 0 {
                 return Ok(());
             }
             // SAFETY: busy-wait helper with no preconditions beyond a valid duration.
             unsafe { nv_rs_os_busy_us(10) };
         }
-        // Leave the probe's binding in place rather than a half-bound VM.
-        let _ = self.pci_write32_checked(BAR2_BLOCK_REG, prev_block);
         Err(status::TIMEOUT)
     }
 
@@ -13676,14 +13725,18 @@ impl LiveEngine {
         Ok(table)
     }
 
-    /// Hands BAR2 back to the platform probe's binding before the carveout is released.
-    fn gv11b_bar2_unbind(&mut self) {
-        if let Some(bar2) = self.gv11b_bar2.take() {
-            let _ = self.pci_write32_checked(
+    /// Hands BAR2 back to the platform probe's binding before the carveout is released. The
+    /// saved binding is dropped only once the restoring write succeeded, so a failure can be
+    /// retried and is reported to the caller.
+    fn gv11b_bar2_unbind(&mut self) -> Result<(), NvStatus> {
+        if let Some(bar2) = self.gv11b_bar2 {
+            self.pci_write32_checked(
                 u64::from(nv_rs_core::mmu::bar2_setup::BAR2_BLOCK),
                 bar2.prev_block,
-            );
+            )?;
+            self.gv11b_bar2 = None;
         }
+        Ok(())
     }
 
     /// `gv11b_fifo_handle_ctxsw_timeout` without the TSG recovery: snap and clear the pending
@@ -13696,6 +13749,8 @@ impl LiveEngine {
         };
         for (engine, &info) in t.info.iter().enumerate() {
             if t.engines & (1 << engine) != 0 {
+                // An unreadable info word is noted as `u32::MAX` (TSG id 0x3fff, never allocated).
+                let info = if t.unreadable & (1 << engine) != 0 { u32::MAX } else { info };
                 // SAFETY: `self.pci` is the live lease checked non-null by `service_interrupts`.
                 unsafe {
                     nv_rs_bringup_note(self.pci, 0x4c47_00eb, (engine as u32) << 28 | t.engines);
@@ -14588,6 +14643,11 @@ impl LiveEngine {
             }
         };
         let patch = find(2);
+        // The addresses come from a privileged RM control: reject unaligned buffers before
+        // touching either one (MAIN and PATCH are written as 32-bit words).
+        if main_phys & 3 != 0 || patch.is_some_and(|p| p.gpu_phys_addr & 3 != 0) {
+            return status::INVALID_ARGUMENT;
+        }
         let va_of = |id| find(id).map_or(0, |e| e.gpu_virt_addr);
         let priv_map_va = va_of(10);
         if carveout.at(main_phys, main_sz).is_none()
@@ -14672,6 +14732,9 @@ impl nv_rs_core::gpu::gr_golden::Io for LiveEngine {
     }
     fn delay_us(&mut self, microseconds: u32) {
         unsafe { nv_rs_os_busy_us(microseconds) };
+    }
+    fn write32_checked(&mut self, offset: u32, value: u32) -> Result<(), NvStatus> {
+        self.pci_write32_checked(u64::from(offset), value)
     }
 }
 
@@ -17237,10 +17300,13 @@ impl LiveEnginePool {
             &[],
             runlists,
         )?;
+        // Method buffers are BAR2 VAs: a CE switched out mid-copy faults without this VM and
+        // hangs its runlist, so the runtime is not exposed without it.
         if let Err(st) = engine.gv11b_bar2_bind() {
-            // Without it the runtime still works for one process at a time.
             // SAFETY: `pci` is the live lease `activate_with` just accepted.
             unsafe { nv_rs_bringup_note(pci, 0x4c47_00ed, st.0) };
+            engine.deactivate();
+            return Err(-5);
         }
         Ok(())
     }
@@ -23241,8 +23307,17 @@ mod tests {
         // Reactivation rebuilds from the probe's binding; deactivate hands it back.
         eng.vram_cursor = iova + BYTES;
         assert_eq!(eng.gv11b_bar2_bind(), Ok(()));
-        eng.gv11b_bar2_unbind();
+        assert_eq!(eng.gv11b_bar2_unbind(), Ok(()));
         assert_eq!(mock.with(|m| m.bar2_block), 0xe087_9c24);
+        assert!(eng.gv11b_bar2.is_none());
+
+        // A bind that never leaves BUSY restores the probe's binding and keeps no record.
+        eng.vram_cursor = iova + BYTES;
+        mock.with(|m| m.bar2_bind_status = 0xc);
+        assert_eq!(eng.gv11b_bar2_bind(), Err(status::TIMEOUT));
+        assert_eq!(mock.with(|m| m.bar2_block), 0xe087_9c24);
+        assert!(eng.gv11b_bar2.is_none());
+        mock.with(|m| m.bar2_bind_status = 0);
         eng.zero_fb = None;
         eng.clear_and_free();
     }

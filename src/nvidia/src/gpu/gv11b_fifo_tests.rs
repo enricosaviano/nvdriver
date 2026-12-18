@@ -229,10 +229,24 @@ fn service_ctxsw_timeout_idle_writes_nothing() {
 }
 
 #[test]
-fn service_ctxsw_timeout_stops_on_pri_error() {
+fn service_ctxsw_timeout_keeps_readable_engines_and_clears_all_pending() {
+    // Engine 2's info word is a PRI error: engine 0's snapshot survives and both are cleared.
     let mut io = Timeout {
-        pending: 0x1,
-        info: [0xbad0_da00, 0, 0, 0],
+        pending: 0x5,
+        info: [0x0000_4000, 0, 0xbad0_da00, 0],
+        log: Vec::new(),
+    };
+    let t = service_ctxsw_timeout(&mut io).unwrap();
+    assert_eq!((t.engines, t.unreadable), (0x5, 0x4));
+    assert_eq!(t.info, [0x0000_4000, 0, 0, 0]);
+    assert_eq!(io.log.last(), Some(&('w', 0x2a30, 0x5)));
+}
+
+#[test]
+fn service_ctxsw_timeout_stops_when_the_pending_mask_is_unreadable() {
+    let mut io = Timeout {
+        pending: 0xbad0_da00,
+        info: [0; 4],
         log: Vec::new(),
     };
     assert!(service_ctxsw_timeout(&mut io).is_err());
