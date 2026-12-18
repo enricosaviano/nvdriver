@@ -2849,6 +2849,8 @@ pub(crate) struct ExternalMemory {
     pte_kind: u8,
     pub device_read_only: bool,
     pub gpu_cacheable: bool,
+    /// The CPU maps the pages cached: `NV_MEMORY_CACHED` system memory and pinned user pages.
+    pub cpu_cached: bool,
 }
 
 impl ExternalMemory {
@@ -2889,23 +2891,25 @@ pub(crate) unsafe fn lookup_memory(client: u32, handle: u32) -> Option<ExternalM
             .classes
             .memory
             .find(client, handle)?;
-        let (is_video, address, pte_kind, read_only, gpu_cacheable) = match obj.backing {
+        let (is_video, address, pte_kind, read_only, gpu_cacheable, cpu_cached) = match obj.backing
+        {
             Backing::System {
                 pages,
+                cache,
                 gpu_cacheable,
                 pte_kind,
                 ..
-            } => (false, pages, pte_kind, false, gpu_cacheable),
+            } => (false, pages, pte_kind, false, gpu_cacheable, cache == 0),
             Backing::UserPages {
                 pages,
                 writable,
                 gpu_cacheable,
                 pte_kind,
                 ..
-            } => (false, pages, pte_kind, !writable, gpu_cacheable),
+            } => (false, pages, pte_kind, !writable, gpu_cacheable, true),
             Backing::Video {
                 offset, pte_kind, ..
-            } => (true, offset, pte_kind, false, true),
+            } => (true, offset, pte_kind, false, true, false),
             _ => return None,
         };
         Some(ExternalMemory {
@@ -2916,6 +2920,7 @@ pub(crate) unsafe fn lookup_memory(client: u32, handle: u32) -> Option<ExternalM
             pte_kind,
             device_read_only: obj.device_read_only || read_only,
             gpu_cacheable,
+            cpu_cached,
         })
     }
 }
@@ -4000,6 +4005,35 @@ pub(crate) unsafe fn set_vaspace_page_directory_full(
     _sysmem: bool,
 ) -> nv_rs_abi::NvStatus {
     nv_rs_core::rmapi::status::OK
+}
+
+/// Whether `gpu`'s engine keeps its "video memory" in system memory (the `GV11B` zero-FB
+/// carveout), so context and global buffers are mapped with a system aperture.
+#[cfg(not(nv_rs_edu_guest))]
+pub(crate) unsafe fn gpu_local_memory_is_sysmem(gpu: u32) -> bool {
+    unsafe {
+        nv_rs_core::rmapi::channel::Engine::local_memory_is_sysmem(
+            &*ptr::addr_of!(LIVE_ENGINES),
+            gpu,
+        )
+    }
+}
+
+/// `Engine::sysmem_cache_coherent` of `gpu`'s engine.
+#[cfg(not(nv_rs_edu_guest))]
+pub(crate) unsafe fn gpu_sysmem_cache_coherent(gpu: u32) -> bool {
+    unsafe {
+        nv_rs_core::rmapi::channel::Engine::sysmem_cache_coherent(
+            &*ptr::addr_of!(LIVE_ENGINES),
+            gpu,
+        )
+    }
+}
+
+/// [`gpu_local_memory_is_sysmem`] for the GPU of a channel.
+#[cfg(not(nv_rs_edu_guest))]
+pub(crate) unsafe fn channel_local_memory_is_sysmem(client: u32, handle: u32) -> bool {
+    unsafe { channel_gpu_id(client, handle).is_ok_and(|gpu| gpu_local_memory_is_sysmem(gpu)) }
 }
 
 /// Cross-node lookup of a `0xc36f` channel object for `/dev/nvidia-rs-uvm`.
@@ -8099,6 +8133,45 @@ mod recovery_tests {
 pub(crate) struct Gv100RuntimeFacts {
     pub(crate) thermal_limits: Option<nv_rs_core::rmapi::nvml_ctrl::Gv100HwmonLimits>,
     pub(crate) bar1_static_bytes: Option<u64>,
+}
+
+/// Zero-FB counterpart of [`activate_runtime`] for a platform GPU (`GV11B`): the engine's
+/// "VRAM" is `carveout`, there is no BAR1, no video heap for RM clients and no NVLink.
+///
+/// # Safety
+/// Caller holds `nv_rs_rm_api_lock`; `pci` is a live platform lease.
+#[cfg(not(nv_rs_edu_guest))]
+pub(crate) unsafe fn activate_runtime_zero_fb(
+    pci: *mut core::ffi::c_void,
+    main_ctx_size: u64,
+    carveout: crate::rmapi_engine::ZeroFbCarveout,
+    golden: &nv_rs_core::gpu::gv11b_golden::Gv11bNetlistLists<'_>,
+) -> Result<(), i32> {
+    unsafe {
+        let node_ptr = RMAPI_NODE_PTR;
+        if node_ptr.is_null() {
+            return Err(-19);
+        }
+        let node = &mut *node_ptr;
+        let gpu_id = nv_rs_pci_gpu_id(pci);
+        if gpu_id == u32::MAX {
+            return Err(-19);
+        }
+        let engines = &mut *ptr::addr_of_mut!(LIVE_ENGINES);
+        engines.activate_zero_fb(
+            gpu_id,
+            pci,
+            main_ctx_size,
+            carveout,
+            golden,
+            &node.classes.channels,
+        )?;
+        if let Some(facts) = node.gpus.facts_mut(gpu_id) {
+            facts.gv100_gr_static_info_loaded = engines.by_gpu(gpu_id).is_some();
+            facts.video = None;
+        }
+        Ok(())
+    }
 }
 
 /// # Safety

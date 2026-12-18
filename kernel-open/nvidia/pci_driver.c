@@ -34,6 +34,7 @@
 #include "modeset_iface_exports.h"
 #include "uvm_node.h"
 #include "dmabuf_p2p.h"
+#include "nv_rs_compat.h"
 extern bool nv_rs_pci_admitted(u8 class, u32 subclass, u16 vendor, u16 device,
                                u16 subvendor, u16 subdevice, bool named);
 extern int nv_rs_gpu_pm_suspend_begin(void *storage, u32 action,
@@ -2304,7 +2305,12 @@ static struct pci_driver nv_rs_driver = {
     .shutdown = nv_rs_shutdown,
     .err_handler = &nv_rs_err_handlers,
     .groups = nv_rs_driver_groups,
+#if defined(NV_RS_KBUILD_PROBED) && !defined(NV_RS_HAVE_PCI_DRIVER_DEV_GROUPS)
+    /* Before 5.11 struct pci_driver has no dev_groups; the device_driver field it is copied to does the same. */
+    .driver.dev_groups = nv_rs_binding_groups,
+#else
     .dev_groups = nv_rs_binding_groups,
+#endif
 #ifdef CONFIG_PM
     .driver.pm = &nv_rs_pm_ops,
 #endif

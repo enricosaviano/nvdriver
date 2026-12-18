@@ -27,6 +27,7 @@ use nv_rs_core::uvm::va_space::{
 use nv_rs_core::uvm::{mmu_v2, mmu_v3, tools};
 
 unsafe extern "C" {
+    fn nv_rs_uvm_cpu_va_bits() -> u8;
     /// HMM H3c (`uvm_node.c`): the HMM blocks forget the PTE slots they recorded in the tree `(gpu_id, va_space)`,
     /// under `nv_rs_hmm_lock`, before its tables go or lose their video memory.
     fn nv_rs_uvm_hmm_tree_gone(gpu_id: u32, va_space: u64);
@@ -4732,7 +4733,11 @@ fn map_peer_bar1(
 /// the caller can fail the bind while leaving `tree.globals_mapped = false` for retry; a page
 /// that could not be unmapped quarantines the tree ([`SysmemPageTree::clear_channel_range`]).
 #[inline(never)]
-fn map_global_ctx_buffers(tree: &mut SysmemPageTree, globals: &[(u64, u64, u64); 3]) -> bool {
+fn map_global_ctx_buffers(
+    tree: &mut SysmemPageTree,
+    globals: &[(u64, u64, u64); 3],
+    video: bool,
+) -> bool {
     for (buf_idx, &(va, phys, size)) in globals.iter().enumerate() {
         if va != 0 && phys != 0 && size != 0 {
             let pages = size / PAGE_4K;
@@ -4740,7 +4745,7 @@ fn map_global_ctx_buffers(tree: &mut SysmemPageTree, globals: &[(u64, u64, u64);
             if let Err(mapped) = tree.map_4k_pages_batched(va, pages, |i| {
                 mmu_v2::make_pte_4k_kind(
                     phys + i * PAGE_4K,
-                    true,
+                    video,
                     Protection::ReadWriteAtomic,
                     true,
                     mmu_v2::PTE_KIND_PITCH,
@@ -5856,6 +5861,12 @@ impl Backend for KernelUvmBackend {
             Ok(attrs) => attrs,
             Err(st) => return Ok(st),
         };
+        // See `Engine::sysmem_cache_coherent`: pages the CPU caches or maps bypass the GPU L2.
+        if !is_video
+            && (backing.cpu_cached || !backing.gpu_cacheable)
+            && !unsafe { rmapi_node::gpu_sysmem_cache_coherent(tree.gpu_id) } {
+            cached = false;
+        }
         let kind = match tree.external_leaf_kind(&backing, attributes.format_type) {
             Ok(kind) => kind,
             Err(st) => return Ok(st),
@@ -6348,9 +6359,13 @@ impl Backend for KernelUvmBackend {
         out.runlist_id = runlist_id;
         out.tsg = Some(group_id);
         if runlist_id == 0 && ctx_vram != 0 && ctx_size != 0 {
+            // Bit 63 marks system memory for `map_channel_resource` (zero-FB carveout).
+            let sysmem = unsafe {
+                rmapi_node::channel_local_memory_is_sysmem(channel.client, channel.object)
+            };
             out.resources[0] = ChannelResource {
                 id: 0,
-                descriptor: ctx_vram,
+                descriptor: ctx_vram | (u64::from(sysmem) << 63),
                 alignment: PAGE_4K,
                 size: ctx_size,
                 page_size: PAGE_4K,
@@ -6487,7 +6502,8 @@ impl Backend for KernelUvmBackend {
             // fails the current bind while preserving retry on a later bind.
             if !resources.is_empty() && !tree.globals_mapped {
                 let globals = unsafe { rmapi_node::global_ctx_buffers_phys(gpu_id) };
-                if !map_global_ctx_buffers(tree, &globals) {
+                let video = unsafe { !rmapi_node::gpu_local_memory_is_sysmem(gpu_id) };
+                if !map_global_ctx_buffers(tree, &globals, video) {
                     tree.flush_rollback_tlb();
                     return Ok(status::NO_MEMORY);
                 }
@@ -6571,6 +6587,8 @@ impl Backend for KernelUvmBackend {
             return Ok(status::NO_MEMORY);
         };
         let pool = &mut table.pools.as_mut_slice()[pool_idx];
+        // See `Engine::sysmem_cache_coherent`.
+        let cached = cached && unsafe { rmapi_node::gpu_sysmem_cache_coherent(tree.gpu_id) };
         let st = tree.map_semaphore_pool(
             mapping_slot,
             pool_idx,
@@ -9170,7 +9188,11 @@ fn environment(file: &UvmFile) -> Environment {
         MODULE_CONFIG.load(core::sync::atomic::Ordering::Acquire),
         open,
     );
-    Environment::stock(config).limited_to(hmm_support())
+    Environment {
+        // SAFETY: reads `TASK_SIZE`, fixed for this kernel; no arguments, no state.
+        cpu_va_bits: unsafe { nv_rs_uvm_cpu_va_bits() },
+        ..Environment::stock(config).limited_to(hmm_support())
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -22669,7 +22691,7 @@ mod tests {
         });
         {
             let t = find_tree_mut(TOKEN).unwrap();
-            assert!(locked(|| map_global_ctx_buffers(t, &globals)));
+            assert!(locked(|| map_global_ctx_buffers(t, &globals, true)));
             let (p0, i0) = t.pde0_of(chan_va).unwrap();
             let sp = t.find_child(p0, i0).unwrap();
             for &(gva, gphys, gsize) in &globals {
@@ -24020,7 +24042,7 @@ mod tests {
             let mut tree = tree_with_root(GPU);
             fail_batch_after(5, 3);
             fake_vid_mem::with(|f| f.fail_nth_batch_zero = refused_clear);
-            assert!(!locked(|| map_global_ctx_buffers(&mut tree, &globals)));
+            assert!(!locked(|| map_global_ctx_buffers(&mut tree, &globals, true)));
             fake_vid_mem::with(|f| {
                 assert_eq!(f.batch_zeros, 2, "a refused clear must not stop the rollback");
                 f.fail_batch_write_len = None;
@@ -24041,7 +24063,7 @@ mod tests {
                 assert_eq!(locked(|| tree.ensure_ready()), Err(status::INVALID_STATE));
             } else {
                 assert_eq!(locked(|| tree.ensure_ready()), Ok(()));
-                assert!(locked(|| map_global_ctx_buffers(&mut tree, &globals)));
+                assert!(locked(|| map_global_ctx_buffers(&mut tree, &globals, true)));
             }
             locked(|| tree.destroy(&mut pools));
         }
@@ -24051,7 +24073,7 @@ mod tests {
         let _vid = fake_vid_mem::install(GPU, 1, 32);
         let mut tree = tree_with_root(GPU);
         tree.token = TOKEN;
-        assert!(locked(|| map_global_ctx_buffers(&mut tree, &globals)));
+        assert!(locked(|| map_global_ctx_buffers(&mut tree, &globals, true)));
         page_trees.push(tree);
         let resource = ChannelResource {
             id: 1,

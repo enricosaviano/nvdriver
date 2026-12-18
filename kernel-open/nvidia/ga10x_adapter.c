@@ -30,6 +30,7 @@
 #endif
 #include "pci_adapter.h"
 #include "rmapi_node.h"
+#include "nv_rs_compat.h"
 
 static int gsp_passthru = -1;
 module_param(gsp_passthru, int, 0444);
