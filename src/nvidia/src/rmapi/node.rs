@@ -2850,21 +2850,26 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
                         && cache != 0
                         && gpu_cacheable
                         && self.classes.memory.sysmem_gpu_cache_allowed(pages);
+                    let page_count = plan.map_len.div_ceil(0x1000);
                     let st = engine.map_space_sysmem_with_flags(
                         plan.gpu,
                         plan.space_pdb,
                         plan.va_aligned,
                         pages,
                         plan.mem_off_aligned / 0x1000,
-                        plan.map_len.div_ceil(0x1000),
+                        page_count,
                         pte_kind,
                         // shared pages and a GPU's RUSD buffer (written by GSP-RM) map read-only
                         read_only || shared || self.classes.rusd.is_buffer(plan.mem.gpu, pages),
                         volatile || (l2_tracked && !cached),
                         plan.dma_sparse,
                     );
-                    // A failed map whose rollback was confirmed left no cached PTE behind.
-                    if cached && (st == status::OK || engine.last_map_unconfirmed()) {
+                    // An empty map, or a failed one whose rollback was confirmed, left no cached
+                    // PTE behind.
+                    if cached
+                        && page_count != 0
+                        && (st == status::OK || engine.last_map_unconfirmed())
+                    {
                         self.classes.memory.sysmem_gpu_cached_installed(pages);
                     }
                     st

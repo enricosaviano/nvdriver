@@ -2946,6 +2946,8 @@ pub(crate) unsafe fn forget_stopped_zero_fb(gpu_id: u32) {
         (*ptr::addr_of_mut!(LIVE_ENGINES)).forget_stopped_zero_fb(gpu_id);
         nv_rs_rmapi_node_unlock();
         nv_rs_rm_api_lock();
+        // As after `deactivate_runtime`: UVM backings waiting on the dropped lifetime go now.
+        crate::uvm_interface_ffi::reclaim_retired_engine_backings();
     }
 }
 
@@ -2969,10 +2971,6 @@ unsafe fn activate_runtime_zero_fb_locked(
             return Err(-19);
         }
         let engines = &mut *ptr::addr_of_mut!(LIVE_ENGINES);
-        // Work a failed stop retained is retried through this lease first; the GPU stays
-        // refused while it cannot be.
-        let generation = crate::gpu_registry::generation_for_pci(pci).unwrap_or(0);
-        check_runtime_recovery(engines, gpu_id, pci, generation)?;
         engines.activate_zero_fb(
             gpu_id,
             pci,

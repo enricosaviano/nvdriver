@@ -1955,14 +1955,14 @@ static void nv_rs_platform_quiesce(struct nv_rs_platform_gpu *g)
     if (stop_confirmed || (pm_suspended && !g->bringup_strict_stop &&
                            !g->fb_dma_published && !g->acr_dma_published))
         g->bar2_hw_written = false;
+    if (stop_confirmed)
+        nv_rs_platform_runtime_forget(g);
     if (stop_confirmed || pm_suspended)
         nv_rs_platform_reclaim_retained_for(dev, stop_confirmed);
     if (g->pm_active) {
         pm_runtime_disable(dev);
         g->pm_active = false;
     }
-    if (stop_confirmed)
-        nv_rs_platform_runtime_forget(g);
     nv_rs_platform_free_bringup_dma(g, stop_confirmed);
     nv_rs_platform_free_inst_block(g);
 
@@ -2877,12 +2877,13 @@ static void nv_rs_platform_runtime_stop(struct nv_rs_platform_gpu *g)
 }
 
 /* The GPU is confirmed stopped: drop runtime work a failed stop retained, before the carveout
- * holding its page tables is freed. */
+ * holding its page tables is freed, whether it is this probe's carveout or one an earlier
+ * unconfirmed stop moved to the retained DMA list. A no-op when nothing is retained. */
 static void nv_rs_platform_runtime_forget(struct nv_rs_platform_gpu *g)
 {
-    if (g->rt_carveout_cpu)
-        nv_rs_gv11b_runtime_forget(nv_rs_rmapi_gpu_id_for_bdf(NV_RS_PLAT_DOMAIN, NV_RS_PLAT_BUS,
-                                                              NV_RS_PLAT_SLOT));
+    (void)g;
+    nv_rs_gv11b_runtime_forget(nv_rs_rmapi_gpu_id_for_bdf(NV_RS_PLAT_DOMAIN, NV_RS_PLAT_BUS,
+                                                          NV_RS_PLAT_SLOT));
 }
 
 /* tegra_gv11b_runtime_mb: channels/GR contexts on a coherent carveout used as engine "VRAM". */

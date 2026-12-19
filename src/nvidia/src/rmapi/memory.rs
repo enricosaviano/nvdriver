@@ -3613,6 +3613,7 @@ impl<A: RmAlloc> Table<A> {
                 self.export_pin_index.remove(k0, k1, idx);
                 self.export_pins_live = self.export_pins_live.saturating_sub(1);
                 self.video_cache_on_remove(pin_gpu, pin_backing);
+                self.sysmem_l2_on_unlink(pin_gpu, pin_backing);
             }
         }
     }
@@ -7920,6 +7921,16 @@ mod tests {
         assert_eq!(table.sysmem_cpu_map(0x42), Ok(()));
         table.insert(object(31, 0x41)).unwrap();
         assert!(table.sysmem_gpu_cache_allowed(0x41));
+
+        // An export pin outliving the last handle keeps the state until it is unpinned.
+        let pinned = object(32, 0x43);
+        table.insert(pinned).unwrap();
+        assert!(table.pin_export(pinned.gpu, pinned.backing));
+        assert_eq!(table.sysmem_cpu_map(0x43), Ok(()));
+        let _ = table.remove(1, 32);
+        assert!(!table.sysmem_gpu_cache_allowed(0x43));
+        table.unpin_export(pinned.gpu, pinned.backing);
+        assert!(table.sysmem_gpu_cache_allowed(0x43));
     }
 
     #[test]
