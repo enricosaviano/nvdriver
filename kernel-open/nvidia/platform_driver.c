@@ -1580,10 +1580,16 @@ static void nv_rs_platform_retain_inst(struct nv_rs_platform_gpu *g)
     g->bar2_bound = false;
 }
 
+static void nv_rs_platform_runtime_forget(void);
+
 static void nv_rs_platform_reclaim_retained_for(struct device *dev, bool force_stopped)
 {
     struct nv_rs_retained_inst **link;
 
+    /* A confirmed stop may free a retained runtime carveout: the engine work that still points
+     * into it is dropped first, on every path (quiesce, deferred genpd OFF, probe reset). */
+    if (force_stopped)
+        nv_rs_platform_runtime_forget();
     mutex_lock(&nv_rs_retained_lock);
     link = &nv_rs_retained_head;
     while (*link) {
@@ -1606,7 +1612,6 @@ static void nv_rs_platform_reclaim_retained_for(struct device *dev, bool force_s
 }
 
 static void nv_rs_platform_free_bringup_dma(struct nv_rs_platform_gpu *g, bool stop_confirmed);
-static void nv_rs_platform_runtime_forget(struct nv_rs_platform_gpu *g);
 #if defined(CONFIG_PM_GENERIC_DOMAINS) || defined(NV_RS_PLATFORM_HOST_FIXTURE)
 static void nv_rs_genpd_pd_dev_destroy(struct device *pd_dev, bool added);
 #endif
@@ -1955,8 +1960,6 @@ static void nv_rs_platform_quiesce(struct nv_rs_platform_gpu *g)
     if (stop_confirmed || (pm_suspended && !g->bringup_strict_stop &&
                            !g->fb_dma_published && !g->acr_dma_published))
         g->bar2_hw_written = false;
-    if (stop_confirmed)
-        nv_rs_platform_runtime_forget(g);
     if (stop_confirmed || pm_suspended)
         nv_rs_platform_reclaim_retained_for(dev, stop_confirmed);
     if (g->pm_active) {
@@ -2879,9 +2882,8 @@ static void nv_rs_platform_runtime_stop(struct nv_rs_platform_gpu *g)
 /* The GPU is confirmed stopped: drop runtime work a failed stop retained, before the carveout
  * holding its page tables is freed, whether it is this probe's carveout or one an earlier
  * unconfirmed stop moved to the retained DMA list. A no-op when nothing is retained. */
-static void nv_rs_platform_runtime_forget(struct nv_rs_platform_gpu *g)
+static void nv_rs_platform_runtime_forget(void)
 {
-    (void)g;
     nv_rs_gv11b_runtime_forget(nv_rs_rmapi_gpu_id_for_bdf(NV_RS_PLAT_DOMAIN, NV_RS_PLAT_BUS,
                                                           NV_RS_PLAT_SLOT));
 }
@@ -2940,7 +2942,18 @@ static void nv_rs_platform_runtime_start(struct nv_rs_platform_gpu *g)
 }
 #else
 static void nv_rs_platform_runtime_stop(struct nv_rs_platform_gpu *g) { (void)g; }
-static void nv_rs_platform_runtime_forget(struct nv_rs_platform_gpu *g) { (void)g; }
+/* Host fixture: counts confirmed-stop forgets and the retained buffers still live at the call. */
+static int nv_rs_mock_runtime_forgets;
+static int nv_rs_mock_forget_retained_live;
+static void nv_rs_platform_runtime_forget(void)
+{
+    struct nv_rs_retained_inst *e;
+
+    nv_rs_mock_runtime_forgets++;
+    nv_rs_mock_forget_retained_live = 0;
+    for (e = nv_rs_retained_head; e; e = e->next)
+        nv_rs_mock_forget_retained_live++;
+}
 static void nv_rs_platform_runtime_start(struct nv_rs_platform_gpu *g)
 {
     (void)g;

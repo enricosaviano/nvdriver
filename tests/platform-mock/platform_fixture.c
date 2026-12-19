@@ -482,10 +482,16 @@ static void test_cold_bringup(struct platform_device *pdev, struct clk *c_gpu,
                pdev->dev.mock_dev_refs == dev_refs_base + 5);
         assert(pdev->dev.mock_dma_allocs - pdev->dev.mock_dma_frees == 5);
 
-        /* Subsequent probe+remove with reset_control_assert == 0 reclaims all 5 retained buffers. */
+        /* Subsequent probe+remove with reset_control_assert == 0 reclaims all 5 retained buffers;
+         * the probe reset path forgets retained runtime work while they are still live. */
         rst->assert_rc = 0;
         tegra_gv11b_bringup = 1U;
-        assert(nv_rs_platform_probe(pdev) == 0);
+        {
+            int forgets = nv_rs_mock_runtime_forgets;
+
+            assert(nv_rs_platform_probe(pdev) == 0);
+            assert(nv_rs_mock_runtime_forgets == forgets + 1 && nv_rs_mock_forget_retained_live == 5);
+        }
         nv_rs_platform_remove(pdev);
         assert(rst->deasserted == 0);
         assert(!pdev->dev.mock_dma[0].live && !pdev->dev.mock_dma[1].live &&
@@ -673,7 +679,13 @@ static void test_cold_bringup(struct platform_device *pdev, struct clk *c_gpu,
         /* Post-detach GENPD_NOTIFY_OFF delivered via domain chain with pdev->dev detached
          * reclaims all 5 buffers, unlinks domain notifier, and tears down pd_dev before unregister. */
         dummy_genpd.mock_poweroff_fail = false;
-        nv_rs_mock_fire_genpd_off(&dummy_genpd);
+        {
+            int forgets = nv_rs_mock_runtime_forgets;
+
+            /* The deferred OFF reclaim forgets retained runtime work before freeing the buffers. */
+            nv_rs_mock_fire_genpd_off(&dummy_genpd);
+            assert(nv_rs_mock_runtime_forgets > forgets && nv_rs_mock_forget_retained_live == 5);
+        }
         assert(dummy_genpd.power_notifiers == NULL && dummy_genpd.attached_devs == 0U &&
                nv_rs_mock_pd_devs_live == 0);
         assert(nv_rs_mock_recs_live == 0 && nv_rs_mock_module_refs == 0 &&
