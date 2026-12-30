@@ -11763,6 +11763,11 @@ impl LiveEngine {
         self.gv11b_bar2 = None;
         self.zero_fb = None;
         self.gv11b_cfg = None;
+        // A failed quiesce leaves the engine active with retirement pending; the confirmed
+        // stop ends both, as the removed-PCI and deactivate teardowns do, so the slot is
+        // available again.
+        self.retirement_pending = false;
+        self.active = false;
         self.gpu_id = 0;
         self.uvm_lifetime = 0;
     }
@@ -23502,6 +23507,34 @@ mod tests {
         mock.with(|m| m.fail_bar2_block_write = false);
         assert!(eng.deactivate());
         assert!(eng.zero_fb.is_none());
+        pool.clear_and_free();
+    }
+
+    #[test]
+    fn gv11b_forget_after_failed_quiesce_frees_the_slot() {
+        let mock = MockPraminGuard::install();
+        let mut carveout = vec![0u8; 0x1000];
+        let zero_fb = ZeroFbCarveout { kva: carveout.as_mut_ptr(), iova: 0x1_c000_0000, bytes: 0x1000 };
+        let mut pool = LiveEnginePool::new();
+        let eng = &mut pool.engines[0];
+        eng.pci = mock.pci();
+        eng.gpu_id = 7;
+        eng.arch_mode = EngineArchMode::VoltaGv100;
+        eng.zero_fb = Some(zero_fb);
+        eng.active = true;
+        // `deactivate_runtime` after a failed quiesce: the engine stays active.
+        pool.mark_retirement_pending(7);
+        assert!(pool.engines[0].retirement_pending);
+        assert!(pool.has_retained_recovery(7));
+        assert!(!pool.engines[0].available());
+
+        pool.forget_stopped_zero_fb(7);
+        let eng = &pool.engines[0];
+        assert!(!eng.active && !eng.retirement_pending);
+        assert!(eng.zero_fb.is_none());
+        assert_eq!(eng.gpu_id, 0);
+        assert!(eng.available());
+        assert!(!pool.has_retained_recovery(7));
         pool.clear_and_free();
     }
 
