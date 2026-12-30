@@ -158,6 +158,24 @@ fn sm_id_table_orders_tpcs_by_scg_perf() {
 }
 
 #[test]
+fn sm_id_table_orders_uncompacted_tpc_ids() {
+    // 3 TPCs with ids 0, 2 and 3: TPC3 lies above the TPC count and is still ordered.
+    let mut m = Mock::gv11b_1gpc_4tpc();
+    m.set(GR_GPC0_FS_GPC, 3);
+    m.set(GR_GPC0_GPM_PD_PES_TPC_ID_MASK, 0x1);
+    m.set(GR_GPC0_GPM_PD_PES_TPC_ID_MASK + 4, 0xc);
+    let cfg = read_config(&mut m).unwrap();
+    let t = init_sm_id_table(&cfg).unwrap();
+    let mut ids = [t.tpc[0], t.tpc[1], t.tpc[2]];
+    ids.sort_unstable();
+    assert_eq!(ids, [0, 2, 3]);
+    // A TPC count above the TPCs in the masks has no order for the rest.
+    let mut short = cfg;
+    short.tpc_count = 4;
+    assert_eq!(init_sm_id_table(&short).map(|_| ()), Err(GENERIC));
+}
+
+#[test]
 fn nonpes_aware_tpc_follows_pes_order() {
     let mut cfg = config();
     for tpc in 0..4 {

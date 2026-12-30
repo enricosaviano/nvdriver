@@ -23893,6 +23893,8 @@ mod pr10_tests {
         reject_compressible_scrub: bool,
         fail_all_scrub: bool,
         space_active: bool,
+        /// A zero-FB GPU (GV11B): its local memory, and so its native roots, is system memory.
+        local_sysmem: bool,
         allow_channel_alloc: bool,
         defer_dma_commit: bool,
         retired_space_ids: Vec<u64>,
@@ -23993,6 +23995,9 @@ mod pr10_tests {
         }
         fn present(&self, _: u32) -> bool {
             self.space_active
+        }
+        fn local_memory_is_sysmem(&self, _: u32) -> bool {
+            self.local_sysmem
         }
         fn evict_sysmem_from_l2(&mut self, gpu: u32) -> Result<(), nv_rs_abi::NvStatus> {
             if let Some(log) = &self.dma_cleanup_log {
@@ -25129,6 +25134,17 @@ mod pr10_tests {
     /// space is freed, and only through the engine handle that owns the space.
     #[test]
     fn freeing_native_explicit_space_releases_its_cached_root() {
+        freeing_native_explicit_space_releases_its_cached_root_with(false);
+    }
+
+    /// On a zero-FB GPU the native root is engine-owned memory too: a later map into the space
+    /// reuses it, and teardown returns it to the engine.
+    #[test]
+    fn zero_fb_freeing_native_explicit_space_releases_its_cached_root() {
+        freeing_native_explicit_space_releases_its_cached_root_with(true);
+    }
+
+    fn freeing_native_explicit_space_releases_its_cached_root_with(local_sysmem: bool) {
         let mut node = Box::new(Node::new());
         let gpu_id = 0x1073u32;
         let mut gpu = v100(0);
@@ -25155,6 +25171,7 @@ mod pr10_tests {
         let who = caller(15, false, 1);
         let mut os = TestOs::default();
         let mut eng = TestEngine::active();
+        eng.local_sysmem = local_sysmem;
         let cl = root(&mut node, &who);
         let mut dev_p = device_block(cl);
         dev_p[16..20].copy_from_slice(&0x4u32.to_le_bytes());
@@ -25221,6 +25238,19 @@ mod pr10_tests {
         map_top[8..12].copy_from_slice(&0x7111u32.to_le_bytes());
         map_top[12..16].copy_from_slice(&0x4301u32.to_le_bytes());
         map_top[0x18..0x20].copy_from_slice(&0x4000u64.to_le_bytes());
+        assert_eq!(
+            run_escape(
+                &mut node,
+                &mut os,
+                &mut eng,
+                who,
+                0x57,
+                &mut map_top,
+                &mut []
+            ),
+            0
+        );
+        // A second map into the space reuses the recorded native root.
         assert_eq!(
             run_escape(
                 &mut node,
@@ -25310,6 +25340,16 @@ mod pr10_tests {
     /// until the retired channel drops its page-directory references.
     #[test]
     fn native_space_root_release_defers_while_a_channel_uses_it() {
+        native_space_root_release_defers_while_a_channel_uses_it_with(false);
+    }
+
+    /// A zero-FB GPU's channels record the native root in the system-memory aperture.
+    #[test]
+    fn zero_fb_native_space_root_release_defers_while_a_channel_uses_it() {
+        native_space_root_release_defers_while_a_channel_uses_it_with(true);
+    }
+
+    fn native_space_root_release_defers_while_a_channel_uses_it_with(local_sysmem: bool) {
         let mut node = Box::new(Node::new());
         let gpu_id = 0x1074u32;
         let mut gpu = v100(0);
@@ -25329,6 +25369,7 @@ mod pr10_tests {
         let mut os = TestOs::default();
         let mut eng = TestEngine::active();
         eng.allow_channel_alloc = true;
+        eng.local_sysmem = local_sysmem;
         let cl = root(&mut node, &who);
         let dev_p = device_block(cl); // va_mode 2 (MULTIPLE_VASPACES)
         let (st, dev) = alloc(&mut node, &who, cl, CLASS_DEVICE, &dev_p);
@@ -25383,7 +25424,7 @@ mod pr10_tests {
         );
         assert_eq!(eng.native_pdb_calls, vec![(gpu_id, sid)]);
         let root = eng.native_space_pdb_cached(gpu_id, sid).unwrap();
-        assert!(node.classes.root_in_use(sid, gpu_id, root, false));
+        assert!(node.classes.root_in_use(sid, gpu_id, root, local_sysmem));
 
         // Freeing the space cascades to the group, shares and channel; the channel becomes
         // retired and keeps its page-directory roots, so the native root release is deferred.
@@ -25409,7 +25450,7 @@ mod pr10_tests {
             eng.released_native_pdbs
         );
         assert!(eng.native_pdbs.contains(&(sid, root)));
-        assert!(node.classes.root_in_use(0, gpu_id, root, false));
+        assert!(node.classes.root_in_use(0, gpu_id, root, local_sysmem));
 
         // Forgetting the retired channel clears its roots and the queued release retries.
         node.classes
@@ -25418,7 +25459,7 @@ mod pr10_tests {
         node.classes.retry_pending_native_root_releases(&mut eng);
         assert_eq!(eng.released_native_pdbs, vec![(gpu_id, sid)]);
         assert!(!eng.native_pdbs.contains(&(sid, root)));
-        assert!(!node.classes.root_in_use(sid, gpu_id, root, false));
+        assert!(!node.classes.root_in_use(sid, gpu_id, root, local_sysmem));
     }
 
     /// P0-3: Maxwell (MMU v1, GM107) keeps `native_default_root == false` and its explicit

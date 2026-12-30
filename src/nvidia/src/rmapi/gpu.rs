@@ -11608,7 +11608,12 @@ impl<const N: usize, A: RmAlloc> GpuClasses<N, A> {
             }
             return;
         };
-        if self.channels.root_in_use(gpu, root, false) {
+        // The engine's root is in its local memory, which is system memory on a zero-FB GPU:
+        // its channels record it in that aperture.
+        if self
+            .channels
+            .root_in_use(gpu, root, engine.local_memory_is_sysmem(gpu))
+        {
             self.defer_native_root_release(gpu, space_id);
             return;
         }

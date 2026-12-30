@@ -2012,6 +2012,7 @@ class HmmAdapterHostTests(unittest.TestCase):
                 "-DCONFIG_HMM_MIRROR=1",
                 "-DCONFIG_MMU_NOTIFIER=1",
                 "-DCONFIG_DEVICE_PRIVATE=1",
+                "-DNV_RS_HAVE_MMU_NOTIFY_EXCLUSIVE=1",
                 "-DNV_RS_HAVE_MIGRATE_DEVICE_RANGE=1",
             ],
         )

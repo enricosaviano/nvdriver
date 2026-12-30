@@ -969,9 +969,11 @@ pub fn init_sm_id_table(cfg: &Gv11bGrConfig) -> Result<SmIdTable, NvStatus> {
     };
     for gtpc in 0..tpcs as usize {
         let mut max_perf = 0u32;
+        let mut found = false;
         for gpc in 0..gpc_count {
-            let bits = cfg.gpc_tpc_count[gpc].min(32);
-            for tpc in 0..bits {
+            // Physical TPC ids span the whole mask: a floorswept part need not report them
+            // compacted below its TPC count.
+            for tpc in 0..u32::BITS {
                 if gpc_tpc_mask[gpc] & bit(tpc) == 0 {
                     continue;
                 }
@@ -985,10 +987,15 @@ pub fn init_sm_id_table(cfg: &Gv11bGrConfig) -> Result<SmIdTable, NvStatus> {
                 )?;
                 if perf >= max_perf {
                     max_perf = perf;
+                    found = true;
                     table.gpc[gtpc] = gpc as u8;
                     table.tpc[gtpc] = tpc as u8;
                 }
             }
+        }
+        // Fewer TPCs in the masks than the TPC count: no order exists for the rest.
+        if !found {
+            return Err(GENERIC);
         }
         let gpc = usize::from(table.gpc[gtpc]);
         gpc_tpc_mask[gpc] &= !bit(u32::from(table.tpc[gtpc]));

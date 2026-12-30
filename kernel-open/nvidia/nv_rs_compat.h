@@ -43,8 +43,15 @@ static inline int sg_alloc_table_from_pages_segment(struct sg_table *sgt, struct
                                                     unsigned long size, unsigned int max_segment,
                                                     gfp_t gfp_mask)
 {
-    return PTR_ERR_OR_ZERO(__sg_alloc_table_from_pages(sgt, pages, n_pages, offset, size,
-                                                       max_segment, NULL, 0, gfp_mask));
+    struct scatterlist *sg = __sg_alloc_table_from_pages(sgt, pages, n_pages, offset, size,
+                                                         max_segment, NULL, 0, gfp_mask);
+
+    /* As the 5.15 helper does: a failed later chunk leaves the earlier ones allocated. */
+    if (IS_ERR(sg)) {
+        sg_free_table(sgt);
+        return PTR_ERR(sg);
+    }
+    return 0;
 }
 #endif
 

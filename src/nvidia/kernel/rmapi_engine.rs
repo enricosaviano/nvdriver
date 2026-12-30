@@ -11749,6 +11749,14 @@ impl LiveEngine {
     /// retained: nothing in hardware references that work any more, and the carveout holding
     /// its page tables is about to be freed, so the work is dropped with the carveout.
     fn forget_stopped_zero_fb(&mut self) {
+        // The stopped MMU writes no fault packet any more: a ring whose disable was never
+        // confirmed is released too, under the node lock the fault worker holds across a pass.
+        let was_serviced = self.fault_ring.enabled && !uvm_owns_fault_intr(self.gpu_id);
+        self.fault_ring.device_removed();
+        if was_serviced {
+            serviced_fault_ring(false);
+        }
+        self.free_fault_ring();
         self.clear_and_free();
         self.pt_quiescence_unconfirmed = false;
         self.used_runlists = 0;
@@ -23456,8 +23464,19 @@ mod tests {
         eng.arch_mode = EngineArchMode::VoltaGv100;
         eng.zero_fb = Some(zero_fb);
         eng.gv11b_bar2 = Some(Gv11bBar2 { prev_block: 0xe087_9c24 });
-        mock.with(|m| m.fail_bar2_block_write = true);
+        // A fault ring whose disable fails stays owned with the rest of the retained work.
+        RINGS_HELD.set(0);
+        RING_ALLOC_ERROR.set(0);
+        let (mut phys, mut cpu, mut dev) = (0u64, core::ptr::null_mut(), core::ptr::null_mut());
+        assert_eq!(nv_rs_uvm_alloc_fault_ring(7, 1, &mut phys, &mut cpu, &mut dev), 0);
+        (eng.fault_ring_phys, eng.fault_ring_cpu, eng.fault_ring_dev, eng.fault_ring_entries) = (phys, cpu, dev, 1);
+        eng.fault_ring.enabled = true;
+        mock.with(|m| {
+            m.fail_bar2_block_write = true;
+            m.fail_reg_writes.push(0x0010_0e48);
+        });
         assert!(!eng.deactivate());
+        assert!(eng.fault_ring.off_unconfirmed());
         // A retry runs through the carveout, so a failed stop keeps it.
         assert!(eng.zero_fb.is_some());
         assert!(pool.has_retained_recovery(7));
@@ -23469,8 +23488,11 @@ mod tests {
         assert!(!pool.has_retained_recovery(7));
         let eng = &pool.engines[0];
         assert!(eng.zero_fb.is_none() && eng.gv11b_bar2.is_none());
+        assert!(!eng.fault_ring.off_unconfirmed() && eng.fault_ring_cpu.is_null());
+        assert_eq!(RINGS_HELD.get(), 0);
         assert_eq!(eng.gpu_id, 0);
         assert!(eng.available());
+        mock.with(|m| m.fail_reg_writes.clear());
 
         // A clean stop drops the carveout at once.
         let eng = &mut pool.engines[0];

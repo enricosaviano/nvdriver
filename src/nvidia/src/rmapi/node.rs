@@ -2562,8 +2562,9 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
                     Some(PageDir {
                         address: pdb,
                         entries: 0,
-                        // A zero-FB GPU keeps its directories in system memory.
-                        sysmem: engine.local_memory_is_sysmem(space_gpu),
+                        // `sysmem` marks a client-supplied system-memory directory; this root is
+                        // the engine's own, also on a zero-FB GPU (see `release_native_space_root`).
+                        sysmem: false,
                     }),
                 );
                 *space_pdb = pdb;
