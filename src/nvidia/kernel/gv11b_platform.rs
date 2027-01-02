@@ -866,7 +866,7 @@ pub unsafe extern "C" fn nv_rs_gv11b_gr_bringup(
         Err(st) => return gr_errno(st, &io),
     };
     // nvgpu `prepare_hw`: the netlist non-context loads, before FECS/GPCCS start.
-    // The caller keeps the firmware loaded for the call.
+    // SAFETY: the caller keeps the firmware readable and immutable for the call.
     if let Some(bytes) = unsafe { byte_slice(netlist, netlist_len) } {
         let Ok(parsed) = gv11b_fw::parse_netlist(bytes) else {
             return EINVAL;

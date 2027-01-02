@@ -20,6 +20,7 @@ unsafe extern "C" {
 /// Activates the `LiveEngine` of the `GV11B` behind `pci` (a platform lease).
 ///
 /// # Safety
+/// Called in process context without the RM lock. The netlist remains immutable.
 /// `pci` is a live lease from `nv_rs_pci_open_platform`; `kva` maps `bytes` of coherent memory
 /// at device address `iova` for as long as the runtime stays active; `netlist` points to
 /// `netlist_len` readable bytes for the duration of the call.
@@ -39,7 +40,7 @@ pub unsafe extern "C" fn nv_rs_gv11b_runtime_activate(
     if iova & 0xfff != 0 || bytes & 0xfff != 0 || iova.checked_add(bytes).is_none() {
         return EINVAL;
     }
-    // Lives for the call; the caller keeps the firmware loaded.
+    // SAFETY: the caller keeps the netlist readable and immutable throughout this call.
     let Some(netlist) = (unsafe { crate::gv11b_platform::byte_slice(netlist, netlist_len) }) else {
         return EINVAL;
     };
@@ -48,9 +49,12 @@ pub unsafe extern "C" fn nv_rs_gv11b_runtime_activate(
     };
     let lists = gv11b_golden::Gv11bNetlistLists::from_netlist(&parsed);
     let carveout = ZeroFbCarveout { kva, iova, bytes };
+    // SAFETY: platform probe and removal run in process context without the RM lock.
     unsafe { nv_rs_rm_api_lock() };
+    // SAFETY: the RM lock is held and the caller guarantees the lease and carveout lifetimes.
     let result =
         unsafe { crate::rmapi_node::activate_runtime_zero_fb(pci, main_ctx_size, carveout, &lists) };
+    // SAFETY: the node operation returns with the caller's RM lock held.
     unsafe { nv_rs_rm_api_unlock() };
     result.err().unwrap_or(0)
 }
@@ -58,14 +62,18 @@ pub unsafe extern "C" fn nv_rs_gv11b_runtime_activate(
 /// Retires the `LiveEngine` of the `GV11B` behind `pci` before its carveout is freed.
 ///
 /// # Safety
+/// Called in process context without the RM lock.
 /// `pci` is the lease passed to [`nv_rs_gv11b_runtime_activate`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nv_rs_gv11b_runtime_deactivate(pci: *mut c_void) -> i32 {
     if pci.is_null() {
         return EINVAL;
     }
+    // SAFETY: platform probe and removal run in process context without the RM lock.
     unsafe { nv_rs_rm_api_lock() };
+    // SAFETY: the RM lock is held and the platform still owns the activation lease.
     let result = unsafe { crate::rmapi_node::deactivate_runtime(pci) };
+    // SAFETY: the node operation returns with the caller's RM lock held.
     unsafe { nv_rs_rm_api_unlock() };
     result.err().unwrap_or(0)
 }

@@ -32,35 +32,83 @@ These open extensions apply the cited references to Xavier. There is no 580 GV11
 
 ### SD-1949 — Coherent carveout
 
-`LiveEngine` uses coherent DRAM for tables and contexts, including a BAR2 mapping for switched-out CE methods. Xavier lacks local VRAM. Check carveout exhaustion or BAR2 faults during concurrent copies.
+- **Stock** — 580.178.04 has no GV11B HAL (see the Tegra194 references above).
+- **nvdriver** — `LiveEngine` uses coherent DRAM for tables and contexts, including a BAR2 mapping for switched-out CE methods. Xavier lacks local VRAM.
+- **Why** — The GPU needs coherent system addresses for its own tables and switched-out CE methods.
+- **Stock's likely reason** — Xavier likely uses the separate L4T nvgpu stack.
+- **Suspect it when** — Check carveout exhaustion or BAR2 faults during concurrent copies.
+- **Code** — `rmapi_engine.rs` in `ZeroFbCarveout and LiveEngine::gv11b_bar2_bind`.
+- **Status** — Open.
 
 ### SD-1949b — SM ECC
 
-GR setup follows R35.6.5 `gv11b_gr_init_ecc_scrub_reg` to initialize enabled SM RAM before use. Check scrub timeouts at level 5. The earlier refusal was nvdriver's.
+- **Stock** — 580.178.04 has no GV11B HAL (see the Tegra194 references above).
+- **nvdriver** — GR setup follows R35.6.5 `gv11b_gr_init_ecc_scrub_reg` to initialize enabled SM RAM before use.
+- **Why** — Enabled SM RAM needs initialized ECC before GR can use it.
+- **Stock's likely reason** — Xavier likely uses the separate L4T nvgpu stack.
+- **Suspect it when** — Check scrub timeouts at level 5. The earlier refusal was nvdriver's.
+- **Code** — `gv11b_platform.rs` in `nv_rs_gv11b_gr_bringup`.
+- **Status** — Open.
 
 ### SD-1949c — TSG preemption
 
-R35.6.5 `gv11b_fifo_preempt_tsg` covers every runlist. This prevents a reused TSG ID from retaining stale context. Check hangs after process exit.
+- **Stock** — 580.178.04 has no GV11B HAL (see the Tegra194 references above).
+- **nvdriver** — R35.6.5 `gv11b_fifo_preempt_tsg` covers every runlist. This prevents a reused TSG ID from retaining stale context.
+- **Why** — Xavier shares runlists with copy engines that can retain a stale instance across TSG reuse.
+- **Stock's likely reason** — Xavier likely uses the separate L4T nvgpu stack.
+- **Suspect it when** — Check hangs after process exit.
+- **Code** — `rmapi_engine.rs` in `LiveEngine::runlist_skips_tsg_preempt`.
+- **Status** — Open.
 
 ### SD-1949d — Copy engine reset
 
-On pending preempt, use nvgpu's `nvgpu_engine_reset` sequence for LCEs holding the TSG. Xavier shares GR runlists with copy engines. Check note `0x4c4700ea` after a timeout.
+- **Stock** — 580.178.04 has no GV11B HAL (see the Tegra194 references above).
+- **nvdriver** — On pending preempt, use nvgpu's `nvgpu_engine_reset` sequence for LCEs holding the TSG. Xavier shares GR runlists with copy engines.
+- **Why** — An LCE still holding the TSG can block preemption on the shared GR runlist.
+- **Stock's likely reason** — Xavier likely uses the separate L4T nvgpu stack.
+- **Suspect it when** — Check note `0x4c4700ea` after a timeout.
+- **Code** — `rmapi_engine.rs` in `rc_recover_preempt_timeout_local`.
+- **Status** — Open.
 
 ### SD-1949e — Single async LCE
 
-Apply the single-LCE rule from `kernel_ce_gb100.c` to Xavier. Report `0x03ec` for both sysmem directions so libcuda can select a device-to-host engine. Check CE caps on failed copies.
+- **Stock** — 580.178.04 has no GV11B HAL (see the Tegra194 references above).
+- **nvdriver** — Apply the single-LCE rule from `kernel_ce_gb100.c` to Xavier. Report `0x03ec` for both sysmem directions so libcuda can select a device-to-host engine.
+- **Why** — libcuda needs a write-capable engine for device-to-host copies when only one async LCE exists.
+- **Stock's likely reason** — Xavier likely uses the separate L4T nvgpu stack.
+- **Suspect it when** — Check CE caps on failed copies.
+- **Code** — `rmapi/gpu.rs` in `ce_all_caps_for_arch`.
+- **Status** — Open.
 
 ### SD-1949f — Clock defaults
 
-Use the R35 CUDA observation of 1377000 kHz for boost and memory because BPMP owns EMC. Check reported clock attributes against the active power profile.
+- **Stock** — 580.178.04 has no GV11B HAL (see the Tegra194 references above).
+- **nvdriver** — Use the R35 CUDA observation of 1377000 kHz for boost and memory because BPMP owns EMC.
+- **Why** — BPMP owns EMC and the R35 CUDA attributes report the MAXN ceiling for both clocks.
+- **Stock's likely reason** — Xavier likely uses the separate L4T nvgpu stack.
+- **Suspect it when** — Check reported clock attributes against the active power profile.
+- **Code** — `rmapi/gpu.rs` in `GpuFacts::gv11b_clock_defaults`.
+- **Status** — Open.
 
 ### SD-1949g — Bus information
 
-Expose AXI and domain zero for the SoC using open RM 580.95.05 `gpuGetBusIntfType` on later Tegra and R35 domain observations. Apply `_nv029319rm` zero-FB CAPS 2 so CUDA recognizes integrated memory. Check attribute 18.
+- **Stock** — 580.178.04 has no GV11B HAL (see the Tegra194 references above).
+- **nvdriver** — Expose AXI and domain zero for the SoC using open RM 580.95.05 `gpuGetBusIntfType` on later Tegra and R35 domain observations. Apply `_nv029319rm` zero-FB CAPS 2 so CUDA recognizes integrated memory.
+- **Why** — The platform domain is an internal identifier and CUDA uses CAPS 2 to recognize integrated memory.
+- **Stock's likely reason** — Xavier likely uses the separate L4T nvgpu stack.
+- **Suspect it when** — Check attribute 18.
+- **Code** — `rmapi/gpu.rs` in `bus_info_lookup`.
+- **Status** — Open.
 
 ### SD-1949h — Context switch timeout
 
-Only snapshot and acknowledge the engines from nvgpu `gv11b_fifo_handle_ctxsw_timeout` to unblock FIFO interrupts. The interrupt path omits TSG recovery. Check notes `0x4c4700eb` and `0x4c4700ec` on stalled channels.
+- **Stock** — 580.178.04 has no GV11B HAL (see the Tegra194 references above).
+- **nvdriver** — Only snapshot and acknowledge the engines from nvgpu `gv11b_fifo_handle_ctxsw_timeout` to unblock FIFO interrupts. The interrupt path omits TSG recovery.
+- **Why** — Acknowledging each pending engine releases the FIFO interrupt source. The handler lacks a TSG recovery path.
+- **Stock's likely reason** — Xavier likely uses the separate L4T nvgpu stack.
+- **Suspect it when** — Check notes `0x4c4700eb` and `0x4c4700ec` on stalled channels.
+- **Code** — `rmapi_engine.rs` in `LiveEngine::service_gv11b_ctxsw_timeout`.
+- **Status** — Open.
 
 ## PCI error recovery
 

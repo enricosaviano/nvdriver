@@ -3691,6 +3691,7 @@ fn gv11b_entry(pci: *mut c_void) -> Option<&'static Gv100> {
 /// non-stall bits. Returns the enabled `NV_PMC_INTR(1)` mask, 0 when events are off or no source was found.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nv_rs_gv11b_events_start(pci: *mut c_void, gpu: u32) -> u32 {
+    // SAFETY: the module setting query takes no arguments and needs no lease.
     if !unsafe { nv_rs_ga10x_events_enabled() } || pci.is_null() {
         return 0;
     }

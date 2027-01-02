@@ -2155,7 +2155,7 @@ impl ZeroFbCarveout {
         if off.checked_add(len)? > self.bytes {
             return None;
         }
-        // In bounds of the coherent allocation, checked above.
+        // SAFETY: the checked range lies within the live coherent allocation.
         Some(unsafe { self.kva.add(off as usize) })
     }
     /// Kernel pointer to the aligned word at IOVA `phys`, or `None` outside the carveout or
@@ -9167,7 +9167,10 @@ impl LiveEngine {
         }
         self.flush_bus();
 
-        if self.arch_mode.is_pre_volta() || self.zero_fb.is_some() {
+        if self.zero_fb.is_some() {
+            // Activation owns the lease and scratch PDB before publishing the engine.
+            self.flush_volta_tlb_checked(self.tlb_root(pde3)).ok()?;
+        } else if self.arch_mode.is_pre_volta() {
             self.flush_tlb_checked(pde3).ok()?;
         } else {
             // Invalidate MMU TLB for this PDB (`bar1_setup.rs` INVALIDATE_ENTRIES = 0x8000_00c5).
@@ -9929,8 +9932,10 @@ impl LiveEngine {
                     // image is not usable and activation fails below.
                     let golden_l2_ok = gv11b_cfg.is_none() || self.l2_flush(true).is_ok();
                     if !golden_l2_ok {
+                        // SAFETY: activation holds the live register lease.
                         unsafe { nv_rs_bringup_note(pci, NOTE_GOLDEN_L2_FLUSH, 1) };
                     }
+                    // SAFETY: activation holds the live register lease.
                     unsafe {
                         nv_rs_bringup_note(pci, NOTE_GOLDEN, out.status.0);
                         nv_rs_bringup_note(pci, NOTE_GOLDEN_STEP, out.step);
@@ -11078,6 +11083,7 @@ impl LiveEngine {
                     runlist,
                     preempt & 0xfff,
                 );
+                // SAFETY: preempt recovery runs with the engine lease held.
                 unsafe { nv_rs_bringup_note(self.pci, 0x4c47_00ea, reset.unwrap_or(u32::MAX)) };
                 if read_preempt(self).is_some_and(|v| v & (1 << 20) == 0) {
                     return true;
@@ -13842,6 +13848,13 @@ impl LiveEngine {
             }
             EngineArchMode::VoltaGv100 | EngineArchMode::GspRm(_) => {}
         }
+        self.flush_volta_tlb_checked(pdb)
+    }
+
+    /// The caller owns a live lease and a nonzero root, including during golden setup.
+    fn flush_volta_tlb_checked(&mut self, pdb: UvmPageDirectoryRoot) -> Result<(), NvStatus> {
+        let pdb_phys = pdb.phys;
+        let pdb_is_sysmem = !pdb.vidmem;
         // GV11B caches system memory in its write-back L2. nvgpu `nvgpu_gmmu_cache_maint_unmap`
         // (common/mm/gmmu/page_table.c) flushes dirty lines and invalidates the L2 before the TLB
         // invalidate on every unmap; without it, dirty lines of pages the caller frees next are
@@ -15427,7 +15440,7 @@ impl LiveEngine {
     }
 
     /// Hands BAR2 back to the platform probe's binding before the carveout is released. The
-    /// saved binding is dropped only once the restoring write succeeded, so a failure can be
+    /// saved binding is dropped only after confirmed completion, so a failure can be
     /// retried and is reported to the caller.
     fn gv11b_bar2_unbind(&mut self) -> Result<(), NvStatus> {
         if let Some(bar2) = self.gv11b_bar2 {
@@ -15435,6 +15448,7 @@ impl LiveEngine {
                 u64::from(nv_rs_core::mmu::bar2_setup::BAR2_BLOCK),
                 bar2.prev_block,
             )?;
+            self.gv11b_bar2_wait_bind()?;
             self.gv11b_bar2 = None;
         }
         Ok(())
@@ -17951,7 +17965,7 @@ impl Engine for LiveEngine {
                 || unsafe { nv_rs_os_busy_us(1) },
             );
             if st != status::OK && self.zero_fb.is_some() {
-                // Diagnostic: TSG, PBDMA0 status and GR engine status at the timeout.
+                // SAFETY: the engine holds its register lease throughout preemption.
                 unsafe {
                     nv_rs_bringup_note(self.pci, 0x4c47_00e0, group);
                     nv_rs_bringup_note(self.pci, 0x4c47_00e1, self.rd32(0x4_0108));
@@ -23021,6 +23035,7 @@ mod tests {
         fail_window_restore_after_zeroing: Option<u64>,
         ce_sem: Option<u64>,
         fail_window_restore_armed: bool,
+        gv11b_topology: bool,
         fecs_golden_ok: bool,
         fecs_last_method: u32,
         sched_disabled: u32,
@@ -23123,6 +23138,7 @@ mod tests {
                 fail_window_restore_after_zeroing: None,
                 ce_sem: None,
                 fail_window_restore_armed: false,
+                gv11b_topology: false,
                 fecs_golden_ok: false,
                 fecs_last_method: 0,
                 sched_disabled: 0,
@@ -23353,6 +23369,17 @@ mod tests {
                     }
                 }
                 return Ok(*self.vram.get(&phys).unwrap_or(&0));
+            }
+            if self.gv11b_topology {
+                match offset {
+                    0x2_2430 | 0x12_0078 => return Ok(1),
+                    0x2_2434 => return Ok(4),
+                    0x50_2608 => return Ok(4 | (4 << 16)),
+                    0x50_0c30 => return Ok(3),
+                    0x50_0c34 => return Ok(12),
+                    0x12_006c => return Ok(2),
+                    _ => {}
+                }
             }
             if self.fecs_golden_ok {
                 use nv_rs_core::gpu::gr_golden as gg;
@@ -25686,6 +25713,45 @@ mod tests {
     }
 
     #[test]
+    fn gv11b_activation_invalidates_the_scratch_root_before_fecs_bind() {
+        let mock = MockPraminGuard::install();
+        const BYTES: u64 = 0x200_0000;
+        let mut memory = std::vec![0u64; (BYTES / 8) as usize];
+        let carveout = ZeroFbCarveout {
+            kva: memory.as_mut_ptr().cast(),
+            iova: 0x1_c000_0000,
+            bytes: BYTES,
+        };
+        let mut pool = LiveEnginePool::new();
+        let runlists = nv_rs_core::rmapi::channel::Table::new();
+        let lists = nv_rs_core::gpu::gv11b_golden::Gv11bNetlistLists::default();
+        mock.with(|m| {
+            m.gv11b_topology = true;
+            m.fecs_golden_ok = true;
+            m.fail_reg_writes.push(L2_FLUSH_DIRTY_REG);
+        });
+        assert_eq!(pool.activate_zero_fb(7, mock.pci(), 0x1000, carveout, &lists, &runlists), Err(-5));
+        assert!(!pool.engines[0].active);
+        mock.with(|m| {
+            m.fail_reg_writes.clear();
+            m.reg_writes.clear();
+        });
+        assert_eq!(pool.activate_zero_fb(7, mock.pci(), 0x1000, carveout, &lists, &runlists), Ok(()));
+        assert!(pool.engines[0].active && pool.engines[0].gr_golden_ready);
+        mock.with(|m| {
+            let writes = &m.reg_writes;
+            let index = |reg| writes.iter().position(|&(offset, _)| offset == reg).unwrap();
+            let pdb = index(MMU_INVALIDATE_PDB_REG);
+            assert_eq!(writes[pdb].1 & 2, 2);
+            assert!(index(L2_SYSTEM_INVALIDATE_REG) < pdb);
+            assert!(pdb < index(MMU_INVALIDATE_REG));
+            assert!(index(MMU_INVALIDATE_REG) < index(0x40_9504));
+        });
+        pool.engines[0].forget_stopped_zero_fb();
+        pool.clear_and_free();
+    }
+
+    #[test]
     fn gv11b_bar2_maps_the_carveout_at_its_iova_and_restores_the_probe_binding() {
         let mock = MockPraminGuard::install();
         const BYTES: u64 = 0x40_0000;
@@ -25733,20 +25799,24 @@ mod tests {
         assert_eq!(mock.with(|m| m.bar2_block), 0xe087_9c24);
         assert!(eng.gv11b_bar2.is_none());
 
-        // A bind that never leaves BUSY restores the probe's binding and keeps no record.
+        // A bind that never leaves BUSY restores the probe's binding but cannot confirm restoration.
         eng.vram_cursor = iova + BYTES;
         mock.with(|m| m.bar2_bind_status = 0xc);
         assert_eq!(eng.gv11b_bar2_bind(), Err(status::TIMEOUT));
         assert_eq!(mock.with(|m| m.bar2_block), 0xe087_9c24);
-        assert!(eng.gv11b_bar2.is_none());
+        assert!(eng.gv11b_bar2.is_some());
+
+        mock.with(|m| m.bar2_bind_status = 0);
+        assert_eq!(eng.gv11b_bar2_unbind(), Ok(()));
 
         // A PRI error word is no completion: BUSY bits clear, still a failed bind.
         eng.vram_cursor = iova + BYTES;
         mock.with(|m| m.bar2_bind_status = 0xbad0_0000);
         assert_eq!(eng.gv11b_bar2_bind(), Err(status::INVALID_STATE));
         assert_eq!(mock.with(|m| m.bar2_block), 0xe087_9c24);
-        assert!(eng.gv11b_bar2.is_none());
+        assert!(eng.gv11b_bar2.is_some());
         mock.with(|m| m.bar2_bind_status = 0);
+        assert_eq!(eng.gv11b_bar2_unbind(), Ok(()));
 
         // A PRI error word as the probe's binding is never saved for restoration.
         eng.vram_cursor = iova + BYTES;
