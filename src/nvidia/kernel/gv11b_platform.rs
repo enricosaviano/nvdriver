@@ -890,6 +890,7 @@ pub unsafe extern "C" fn nv_rs_gv11b_gr_bringup(
     state.preempt_size = sizes.preempt;
     state.pm_size = sizes.pm;
     // `nvgpu_gr_init_support` after the ctxsw falcons boot: `gr_init_setup_hw`.
+    // stock divergence SD-1949b
     let ecc = match gv11b_gr_init::detect_ecc_units(&mut io) {
         Ok(ecc) if io.err == 0 => ecc,
         Ok(_) => return io.errno(EIO),

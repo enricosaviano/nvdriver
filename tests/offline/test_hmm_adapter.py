@@ -381,14 +381,20 @@ enum mmu_notifier_event {
     MMU_NOTIFY_SOFT_DIRTY = 1,
     MMU_NOTIFY_RELEASE = 2,
     MMU_NOTIFY_MIGRATE = 3,
+#ifdef NV_RS_HAVE_MMU_NOTIFY_EXCLUSIVE
     MMU_NOTIFY_EXCLUSIVE = 4,
+#endif
 };
 
 struct mmu_notifier_range {
     unsigned long start;
     unsigned long end;
     enum mmu_notifier_event event;
+#ifdef NV_RS_HAVE_MMU_NOTIFY_EXCLUSIVE
     const void *owner;
+#else
+    const void *migrate_pgmap_owner;
+#endif
     bool blockable;
 };
 
@@ -1066,6 +1072,21 @@ void nv_rs_uvm_hmm_invalidate(u64 cookie, u64 start, u64 end)
     mock_uvm_invalidate_end = end;
 }
 
+static int mock_uvm_unmapped_calls = 0;
+static u64 mock_uvm_unmapped_cookie = 0;
+static u64 mock_uvm_unmapped_start = 0;
+static u64 mock_uvm_unmapped_end = 0;
+
+void nv_rs_uvm_hmm_vma_unmapped(u64 cookie, u64 start, u64 end)
+{
+    /* Must be invoked while holding nv_rs_hmm_mutex. */
+    assert(mock_hmm_mutex_depth > 0);
+    mock_uvm_unmapped_calls++;
+    mock_uvm_unmapped_cookie = cookie;
+    mock_uvm_unmapped_start = start;
+    mock_uvm_unmapped_end = end;
+}
+
 /* ---------------- Devmem / memremap / migrate mocks ---------------- */
 
 static struct resource mock_res_pool[4];
@@ -1307,6 +1328,7 @@ static void test_notifier_and_invalidate(void)
 
     /* SOFT_DIRTY and RELEASE: fast return true without seq update or UVM callback. */
     mock_uvm_invalidate_calls = 0;
+    mock_uvm_unmapped_calls = 0;
     struct mmu_notifier_range r = {
         .start = 0x1000, .end = 0x2000, .event = MMU_NOTIFY_SOFT_DIRTY, .blockable = false,
     };
@@ -1318,36 +1340,52 @@ static void test_notifier_and_invalidate(void)
     assert(mock_last_mni->invalidate_seq == 0 && mock_uvm_invalidate_calls == 0);
 
     /* Self-owned MIGRATE/EXCLUSIVE advances seq under lock, skips UVM invalidate. */
+#ifdef NV_RS_HAVE_MMU_NOTIFY_EXCLUSIVE
+#define RANGE_OWNER owner
+#else
+#define RANGE_OWNER migrate_pgmap_owner
+#endif
     r.event = MMU_NOTIFY_MIGRATE;
-    r.owner = nv_rs_hmm_devmem_owner_id();
+    r.RANGE_OWNER = nv_rs_hmm_devmem_owner_id();
     assert(mock_last_mni->ops->invalidate(mock_last_mni, &r, 13) == true);
     assert(mock_last_mni->invalidate_seq == 13 && mock_uvm_invalidate_calls == 0);
 
+#ifdef NV_RS_HAVE_MMU_NOTIFY_EXCLUSIVE
     r.event = MMU_NOTIFY_EXCLUSIVE;
     assert(mock_last_mni->ops->invalidate(mock_last_mni, &r, 14) == true);
     assert(mock_last_mni->invalidate_seq == 14 && mock_uvm_invalidate_calls == 0);
 
+    const unsigned long own_seq = 14;
+#else
+    const unsigned long own_seq = 13;
+#endif
+
     /* Non-blockable foreign event returns false without updating seq or calling UVM. */
     r.event = MMU_NOTIFY_UNMAP;
-    r.owner = NULL;
+    r.RANGE_OWNER = NULL;
     r.blockable = false;
     assert(mock_last_mni->ops->invalidate(mock_last_mni, &r, 15) == false);
-    assert(mock_last_mni->invalidate_seq == 14 && mock_uvm_invalidate_calls == 0);
+    assert(mock_last_mni->invalidate_seq == own_seq && mock_uvm_invalidate_calls == 0);
+    assert(mock_uvm_unmapped_calls == 0);
 
-    /* Blockable UNMAP advances seq and calls nv_rs_uvm_hmm_invalidate with exact cookie/range. */
+    /* Blockable UNMAP advances seq, reports the unmap and calls nv_rs_uvm_hmm_invalidate with exact cookie/range. */
     r.blockable = true;
     assert(mock_last_mni->ops->invalidate(mock_last_mni, &r, 16) == true);
     assert(mock_last_mni->invalidate_seq == 16);
     assert(mock_uvm_invalidate_calls == 1);
     assert(mock_uvm_invalidate_cookie == 0xdeadbeefULL);
     assert(mock_uvm_invalidate_start == 0x1000 && mock_uvm_invalidate_end == 0x2000);
+    assert(mock_uvm_unmapped_calls == 1);
+    assert(mock_uvm_unmapped_cookie == 0xdeadbeefULL);
+    assert(mock_uvm_unmapped_start == 0x1000 && mock_uvm_unmapped_end == 0x2000);
 
-    /* Foreign-owner MIGRATE still invalidates GPU PTEs. */
+    /* Foreign-owner MIGRATE still invalidates GPU PTEs, and reports no unmap. */
     int other_owner = 0;
     r.event = MMU_NOTIFY_MIGRATE;
-    r.owner = &other_owner;
+    r.RANGE_OWNER = &other_owner;
     assert(mock_last_mni->ops->invalidate(mock_last_mni, &r, 17) == true);
     assert(mock_last_mni->invalidate_seq == 17 && mock_uvm_invalidate_calls == 2);
+    assert(mock_uvm_unmapped_calls == 1);
 
     nv_rs_hmm_notifier_remove(NULL);
     mock_mni_remove_calls = 0;
@@ -2006,16 +2044,17 @@ class HmmAdapterHostTests(unittest.TestCase):
             self.assertEqual(res.stdout.strip(), "OK")
 
     def test_hmm_adapter_full_enabled(self) -> None:
-        self._compile_and_run(
-            HARNESS_FULL_C,
-            [
-                "-DCONFIG_HMM_MIRROR=1",
-                "-DCONFIG_MMU_NOTIFIER=1",
-                "-DCONFIG_DEVICE_PRIVATE=1",
-                "-DNV_RS_HAVE_MMU_NOTIFY_EXCLUSIVE=1",
-                "-DNV_RS_HAVE_MIGRATE_DEVICE_RANGE=1",
-            ],
-        )
+        for exclusive in (False, True):
+            with self.subTest(exclusive=exclusive):
+                defines = [
+                    "-DCONFIG_HMM_MIRROR=1",
+                    "-DCONFIG_MMU_NOTIFIER=1",
+                    "-DCONFIG_DEVICE_PRIVATE=1",
+                    "-DNV_RS_HAVE_MIGRATE_DEVICE_RANGE=1",
+                ]
+                if exclusive:
+                    defines.append("-DNV_RS_HAVE_MMU_NOTIFY_EXCLUSIVE=1")
+                self._compile_and_run(HARNESS_FULL_C, defines)
 
     def test_hmm_adapter_disabled_stubs(self) -> None:
         self._compile_and_run(
@@ -2024,6 +2063,20 @@ class HmmAdapterHostTests(unittest.TestCase):
                 "-DCONFIG_HMM_MIRROR=0",
                 "-DCONFIG_MMU_NOTIFIER=0",
                 "-DCONFIG_DEVICE_PRIVATE=0",
+            ],
+            extra_cflags=["-Wno-unused-parameter"],
+        )
+
+    def test_hmm_adapter_default_module_build_uses_stubs_even_when_hmm_configured(self) -> None:
+        # Default KBUILD_MODNAME builds take the non-HMM fallback even if the kernel config enables HMM (SD-5247).
+        self._compile_and_run(
+            HARNESS_STUBS_C,
+            [
+                '-DKBUILD_MODNAME="nvidia_rs"',
+                "-DCONFIG_HMM_MIRROR=1",
+                "-DCONFIG_MMU_NOTIFIER=1",
+                "-DCONFIG_DEVICE_PRIVATE=1",
+                "-DNV_RS_HAVE_MIGRATE_DEVICE_RANGE=1",
             ],
             extra_cflags=["-Wno-unused-parameter"],
         )
